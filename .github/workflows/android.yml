@@ -12,13 +12,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -48,10 +48,13 @@ jobs:
 
       - name: Build signed APK
         run: |
+          set -o pipefail
           npx cap build android \
             --keystorepath "$GITHUB_WORKSPACE/android-config/ember.keystore" \
             --keystorepass embersong --keystorealias ember --keystorealiaspass embersong \
-            --androidreleasetype APK
+            --androidreleasetype APK 2>&1 | tee build.log || {
+              grep -E "What went wrong|error:|e: |Could not|FAILED|Execution failed" -A6 build.log | head -60 | while IFS= read -r l; do echo "::error::$l"; done
+              exit 1; }
           mkdir -p out
           cp $(find android/app/build/outputs/apk/release -name '*.apk' | head -1) out/Ember.apk
 
