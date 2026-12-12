@@ -70,7 +70,8 @@ jobs:
             --keystorepath "$RUNNER_TEMP/ember.keystore" \
             --keystorepass embersong --keystorealias ember --keystorealiaspass embersong \
             --androidreleasetype APK 2>&1 | tee build.log || {
-              grep -E "What went wrong|error:|e: |Could not|FAILED|Execution failed" -A6 build.log | head -60 | while IFS= read -r l; do echo "::error::$l"; done
+              msg=$(grep -A12 "What went wrong" build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              echo "::error title=Gradle::$msg"
               exit 1; }
           mkdir -p out
           cp $(find android/app/build/outputs/apk/release -name '*.apk' | head -1) out/Ember.apk
