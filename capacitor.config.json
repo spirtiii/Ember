@@ -1,0 +1,11 @@
+{
+  "appId": "app.ember.player",
+  "appName": "Ember",
+  "webDir": "www",
+  "backgroundColor": "#14100e",
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "SplashScreen": { "launchAutoHide": false, "backgroundColor": "#14100e", "showSpinner": false },
+    "FirebaseAuthentication": { "skipNativeAuth": true, "providers": ["google.com"] }
+  }
+}
