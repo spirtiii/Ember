@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "388175630990",
+    "project_id": "ember-95839",
+    "storage_bucket": "ember-95839.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:388175630990:android:4e54ec5e3fae1c38adefdf",
+        "android_client_info": {
+          "package_name": "app.ember.player"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "388175630990-um305kmineqvq5o5472271baa4ba2of1.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDcJ6Yi19L7PH4_iJVErvG1n5qlE5v06Ho"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "388175630990-um305kmineqvq5o5472271baa4ba2of1.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -41,7 +41,11 @@ jobs:
         run: |
           npx cap add android
           npx capacitor-assets generate --android --iconBackgroundColor '#14100e' --splashBackgroundColor '#14100e' || true
-          if [ -f android-config/google-services.json ]; then cp android-config/google-services.json android/app/; fi
+          if [ -f android-config/google-services.json ]; then
+            cp android-config/google-services.json android/app/
+            # include the native Google sign-in SDK for @capacitor-firebase/authentication
+            sed -i 's/^ext {/ext {\n    rgcfaIncludeGoogle = true/' android/variables.gradle
+          fi
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />#' $M
           V=$((100 + ${{ github.run_number }}))
