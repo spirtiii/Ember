@@ -27,6 +27,8 @@ jobs:
         run: |
           npm install
           npm run build
+          # old plugin built for Capacitor 6: use the proguard file current Android tooling accepts
+          find node_modules/@jofr/capacitor-media-session/android -name '*.gradle' -exec sed -i "s/proguard-android.txt/proguard-android-optimize.txt/g" {} +
 
       - name: Google sign-in on Android (only when google-services.json is added)
         run: |
