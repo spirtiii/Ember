@@ -48,11 +48,22 @@ jobs:
           sed -i "s/versionCode 1$/versionCode $V/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
           npx cap sync android
 
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ember.keystore"
+          else
+            echo "::warning::No KEYSTORE_B64 secret: using a one-off key. Google sign-in and in-place updates need the permanent key."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/ember.keystore" -alias ember -keyalg RSA -keysize 2048 -validity 10000 -storepass embersong -keypass embersong -dname "CN=Ember"
+          fi
+
       - name: Build signed APK
         run: |
           set -o pipefail
           npx cap build android \
-            --keystorepath "$GITHUB_WORKSPACE/android-config/ember.keystore" \
+            --keystorepath "$RUNNER_TEMP/ember.keystore" \
             --keystorepass embersong --keystorealias ember --keystorealiaspass embersong \
             --androidreleasetype APK 2>&1 | tee build.log || {
               grep -E "What went wrong|error:|e: |Could not|FAILED|Execution failed" -A6 build.log | head -60 | while IFS= read -r l; do echo "::error::$l"; done
