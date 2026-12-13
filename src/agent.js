@@ -131,11 +131,37 @@ const SOURCES = [
       }
       return out;
     }
+  },
+  {
+    name: "ccMixter",
+    async find(j) {
+      const d = await getJSON("https://ccmixter.org/api/query?" + new URLSearchParams({ f: "json", search: j.artist + " " + j.title, search_type: "all", limit: "8" }));
+      const out = [];
+      for (const u of Array.isArray(d) ? d : []) {
+        const lic = String(u.license_url || "");
+        for (const f of u.files || []) {
+          if (!/mp3|ogg|flac/i.test(f.file_format_info?.["default-ext"] || f.file_name || "")) continue;
+          const ps = f.file_format_info?.ps || "";
+          const len = ps.includes(":") ? ps.split(":").reduce((a, b) => a * 60 + +b, 0) : 0;
+          out.push({
+            source: "ccMixter", title: u.upload_name, artist: u.user_real_name || u.user_name, duration: len,
+            format: (f.file_format_info?.["default-ext"] || "mp3").toUpperCase(), size: +f.file_rawsize || 0,
+            allowed: /creativecommons\.org/i.test(lic) && !!f.download_url, licence: lic.replace(/^https?:\/\//, ""),
+            why: /creativecommons\.org/i.test(lic) ? "лицензия " + lic.replace(/^https?:\/\/(www\.)?/, "") : "нет свободной лицензии",
+            url: f.download_url, page: u.file_page_url
+          });
+        }
+      }
+      return out;
+    }
   }
 ];
 
+export const bandcampUrl = (j) => "https://bandcamp.com/search?item_type=t&q=" + encodeURIComponent(j.artist + " " + j.title);
+
 async function process(j) {
   set(j, "searching", `Ищу «${j.artist} — ${j.title}»`, "info");
+  step(j, "Bandcamp: открытого API нет, поиск откроется у тебя кнопкой «Bandcamp»", "muted");
   const candidates = [];
   for (const src of SOURCES) {
     step(j, `Источник ${src.name}: поиск`, "info"); emit(j);
@@ -173,9 +199,9 @@ async function process(j) {
     const res = await downloadAudio(best.url, name, (p) => { j.progress = p; if (Date.now() - last > 300) { last = Date.now(); emit(j); } });
     step(j, "Файл скачан", "good");
     const base = best.track ? { ...best.track } : {
-      id: "ia:" + best.item + "/" + best.file, source: "archive", title: best.title, artist: best.artist || j.artist,
+      id: best.item ? "ia:" + best.item + "/" + best.file : "cc:" + best.url, source: best.item ? "archive" : "ccmixter", title: best.title, artist: best.artist || j.artist,
       album: j.album, duration: best.duration || j.duration, coverUrl: j.cover || best.cover, license: best.licence,
-      page: "https://archive.org/details/" + best.item
+      page: best.page || (best.item ? "https://archive.org/details/" + best.item : "")
     };
     if (!base.coverUrl && j.cover) base.coverUrl = j.cover;
     const track = { ...base, ...res, wantKey: j.id, size: res.audio?.size || res.size || best.size || 0 };
@@ -184,5 +210,26 @@ async function process(j) {
     set(j, "completed", "Сохранено в медиатеку", "good");
   } catch (e) {
     set(j, "error", "Не удалось скачать: " + (e.message || e), "bad");
+  }
+}
+
+// "Добавить по ссылке": the user gives a direct link to a file they are allowed to download.
+export async function fromLink(song, url) {
+  const id = jobKey(song.title, song.artist);
+  let j = jobFor(id);
+  if (!j) { j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: song.cover || "", buy: song.buy || "", steps: [], created: Date.now() }; jobs.unshift(j); }
+  j.steps = []; j.error = ""; j.progress = 0;
+  set(j, "downloading", "Скачиваю по твоей ссылке: " + url.replace(/^https?:\/\//, "").slice(0, 60), "info");
+  try {
+    const ext = (url.split("?")[0].match(/\.(mp3|m4a|flac|ogg|opus|wav)$/i) || [, "mp3"])[1].toLowerCase();
+    const res = await downloadAudio(url, "link-" + id.replace(/[^a-z0-9]+/gi, "_").slice(0, 60) + "." + ext, (p) => { j.progress = p; emit(j); });
+    if (res.audio && !/^audio\/|octet-stream/.test(res.audio.type || "audio/")) throw new Error("по ссылке не аудиофайл");
+    const track = { id: "url:" + Date.now().toString(36), source: "link", title: song.title, artist: song.artist, album: song.album || "",
+      duration: song.duration || 0, coverUrl: song.cover || "", page: url, ...res, wantKey: id, size: res.audio?.size || res.size || 0 };
+    await onDone?.(j, track);
+    j.trackId = track.id; j.source = "ссылка"; j.progress = 1;
+    set(j, "completed", "Сохранено в медиатеку", "good");
+  } catch (e) {
+    set(j, "error", "Не удалось скачать по ссылке: " + (e.message || e) + ". Нужна прямая ссылка на файл", "bad");
   }
 }

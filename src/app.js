@@ -221,7 +221,7 @@ function row(t, i, opts = {}) {
   const dl = downloads.has(t.id);
   const job = !t.id && opts.job;
   const tags = [
-    t.source === "jamendo" ? `<span class="tag">CC</span>` : t.source === "archive" ? `<span class="tag">IA</span>` : "",
+    t.source === "jamendo" || t.source === "ccmixter" ? `<span class="tag">CC</span>` : t.source === "archive" ? `<span class="tag">IA</span>` : t.source === "link" ? `<span class="tag">ссылка</span>` : "",
     isDownloaded(t) ? "" : t.source === "local" ? `<span class="tag off">нет файла</span>` : `<span class="tag off">онлайн</span>`
   ].join("");
   const right = opts.free
@@ -327,6 +327,7 @@ function renderSong() {
         ${s.preview ? `<button class="btn ${owned ? "ghost" : ""}" data-act="preview">${icon(playingPrev ? "pause" : "play")}${playingPrev ? "Пауза" : "30 секунд"}</button>` : ""}
         <button class="btn ghost" data-act="songFav" style="${fav ? "color:var(--ember)" : ""}">${icon("heart")}${fav ? "В избранном" : "В избранное"}</button>
         <button class="btn ghost" data-act="songPl">${icon("list")}В плейлист</button>
+        ${owned ? "" : `<a class="btn ghost" href="${esc(agent.bandcampUrl(s))}" target="_blank" rel="noopener">Bandcamp</a><button class="btn ghost" data-act="songLink">${icon("dl")}По ссылке</button>`}
       </div></div>
     ${j ? jobCard(j, true) : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист. Агент поищет её там, где автор разрешил скачивание, и сохранит на телефон. Если такого источника нет, песню можно купить или добавить своим файлом.</p></div>`}`;
 }
@@ -366,6 +367,7 @@ function renderLibrary() {
     <div class="stat"><div><b>${tracks.size}</b><span>${plural(tracks.size)}</span></div><div><b>${dlN}</b><span>на телефоне</span></div><div><b>${mb(total)}</b><span>занято</span></div></div>
     <div class="btns" style="margin-bottom:6px;align-items:center">
       <button class="btn" data-act="add">${icon("plus")}Файлы</button>
+      <button class="btn ghost" data-act="linkNew">${icon("dl")}Ссылка</button>
       ${list.length ? `<button class="btn ghost" data-act="shuffleAll">${icon("shuffle")}</button>` : ""}
       <select class="select" id="libSort" aria-label="Сортировка">${[["added", "Сначала новые"], ["title", "По названию"], ["artist", "По исполнителю"], ["size", "По размеру"]].map(([k, l]) => `<option value="${k}"${ui.libSort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
     </div>
@@ -431,7 +433,9 @@ function jobCard(j, open) {
     <div class="job-acts">
       ${j.status === "completed" && tr ? `<button class="mini-btn acc" data-jplay="${esc(j.id)}">${icon("play")}Слушать</button>` : ""}
       ${["notfound", "error"].includes(j.status) ? `<button class="mini-btn" data-jretry="${esc(j.id)}">${icon("retry")}Повторить</button>` : ""}
-      ${j.status === "notfound" && j.buy ? `<a class="mini-btn" href="${esc(j.buy)}" target="_blank" rel="noopener">Купить в iTunes</a>` : ""}
+      ${["notfound", "error"].includes(j.status) ? `<a class="mini-btn acc" href="${esc(agent.bandcampUrl(j))}" target="_blank" rel="noopener">Bandcamp</a>` : ""}
+      ${["notfound", "error"].includes(j.status) ? `<button class="mini-btn" data-jlink="${esc(j.id)}">По ссылке</button>` : ""}
+      ${j.status === "notfound" && j.buy ? `<a class="mini-btn" href="${esc(j.buy)}" target="_blank" rel="noopener">iTunes</a>` : ""}
       ${j.status === "notfound" ? `<button class="mini-btn" data-act="add">${icon("plus")}Свой файл</button>` : ""}
       ${!exp ? `<button class="mini-btn" data-jobtoggle="${esc(j.id)}">Шаги</button>` : ""}
       ${["completed", "notfound", "error", "waiting"].includes(j.status) ? `<button class="mini-btn" data-jdel="${esc(j.id)}">${icon("x")}</button>` : ""}
@@ -443,7 +447,7 @@ function renderAgent() {
   const n = (s) => js.filter((j) => s.includes(j.status)).length;
   view.innerHTML = `
     <div class="stat"><div><b>${n(["waiting", "searching", "checking", "downloading"])}</b><span>в работе</span></div><div><b>${n(["completed"])}</b><span>скачано</span></div><div><b>${n(["notfound", "error"])}</b><span>не найдено</span></div></div>
-    <p class="pad sub" style="margin:0 0 12px">Агент ищет каждую песню из избранного и плейлистов в Jamendo и Internet Archive, сверяет название, исполнителя и длительность, проверяет лицензию и скачивает только то, что разрешено. Сервисы с защитой вроде Spotify он не трогает.</p>
+    <p class="pad sub" style="margin:0 0 12px">Агент ищет каждую песню из избранного и плейлистов: сначала даёт кнопку поиска на Bandcamp, потом сам проверяет Jamendo, Internet Archive и ccMixter, сверяет название, исполнителя и длительность, проверяет лицензию и скачивает только то, что разрешено. Сервисы с защитой вроде Spotify он не трогает.</p>
     ${js.length ? js.map((j) => jobCard(j)).join("") + (n(["completed"]) ? `<div class="btns" style="justify-content:center"><button class="btn ghost" data-act="clearJobs">Убрать готовые</button></div>` : "")
       : empty("Пока пусто", "Найди песню во вкладке «Поиск» и добавь её в избранное или плейлист", `<button class="btn" data-act="goSearch">${icon("search")}К поиску</button>`)}`;
 }
@@ -531,7 +535,7 @@ function pickPlaylist(onPick) {
 }
 
 view.addEventListener("click", async (e) => {
-  const d = e.target.closest("[data-act],[data-filter],[data-pl],[data-dl],[data-add],[data-more],[data-song],[data-top],[data-recent],[data-added],[data-goagent],[data-jobtoggle],[data-jretry],[data-jdel],[data-jplay],[data-theme],[data-up],[data-down],[data-rm],.row");
+  const d = e.target.closest("[data-act],[data-filter],[data-pl],[data-dl],[data-add],[data-more],[data-song],[data-top],[data-recent],[data-added],[data-goagent],[data-jobtoggle],[data-jretry],[data-jdel],[data-jplay],[data-jlink],[data-theme],[data-up],[data-down],[data-rm],.row");
   if (!d) return;
   const ds = d.dataset;
   if (ds.filter) { ui.libFilter = ds.filter; return renderLibrary(); }
@@ -544,6 +548,7 @@ view.addEventListener("click", async (e) => {
   if (ds.jobtoggle) { ui.openJob = ui.openJob === ds.jobtoggle ? null : ds.jobtoggle; return render(); }
   if (ds.jretry) return agent.retry(ds.jretry);
   if (ds.jdel) return agent.remove(ds.jdel);
+  if (ds.jlink) return linkFor(agent.jobFor(ds.jlink));
   if (ds.jplay) { const j = agent.jobFor(ds.jplay); const t = tracks.get(j.trackId); return t && P.playList([t], 0); }
   if (ds.theme) { const t = applyTheme(ds.theme); embers.setPalette(t.dots); return renderSettings(); }
   if (ds.up || ds.down || ds.rm) {
@@ -597,6 +602,8 @@ const actions = {
     if (idx >= 0) { f.items.splice(idx, 1); await savePlaylist(f); toast("Убрано из избранного"); return render(); }
     addSong(s, "fav");
   },
+  songLink: () => linkFor(ui.song),
+  linkNew: () => linkFor(null),
   songPl: () => pickPlaylist((pid) => addSong(ui.song, pid)),
   plPlay: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(false); paintModes(); P.playList(l, 0); },
   plShuffle: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
@@ -635,17 +642,38 @@ $("#imgIn").addEventListener("change", async (e) => {
   await savePlaylist(p, false); render(); toast("Обложка обновлена");
 });
 
+// Download a file the user is allowed to get (Bandcamp free download, artist site, bought track) by its link.
+function linkFor(song) {
+  const close = sheet(`<h3>Добавить по ссылке</h3>
+    <p class="pad sub" style="margin-top:0">Вставь прямую ссылку на аудиофайл, который тебе разрешено скачать: бесплатная загрузка на Bandcamp, сайт артиста, купленный трек.</p>
+    <form id="lkF"><div class="field"><input id="lkU" type="url" inputmode="url" placeholder="https://…/track.mp3"></div>
+    ${song ? "" : `<div class="field"><input id="lkT" placeholder="Название"></div><div class="field"><input id="lkA" placeholder="Исполнитель"></div>`}</form>
+    <div class="btns"><button class="btn" data-act="ok">${icon("dl")}Скачать</button><button class="btn ghost" data-act="cancel">Отмена</button></div>`,
+  (act) => {
+    if (act !== "ok") return;
+    const url = $("#lkU").value.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) { toast("Нужна ссылка, начинающаяся с https://"); return true; }
+    const s = song || { title: $("#lkT").value.trim() || decodeURIComponent(url.split("/").pop().split("?")[0]).replace(/\.[^.]+$/, ""), artist: $("#lkA").value.trim() || "Неизвестный исполнитель" };
+    agent.fromLink(s, url); toast("Скачиваю…"); go("agent");
+  });
+  $("#lkF").onsubmit = (e) => { e.preventDefault(); $('#sheet [data-act="ok"]').click(); };
+  setTimeout(() => $("#lkU")?.focus(), 60);
+}
+
 function trackMenu(t) {
   if (t.missing) {
     const m = t.want, j = agent.jobFor(agent.jobKey(m.title, m.artist));
     return sheet(`<h3>${esc(m.title)}<div class="sub" style="font-weight:400">${esc(m.artist)}${j ? " · " + agent.STATUS[j.status] : ""}</div></h3>
       <button class="opt" data-act="agent">${icon("spark")}${j && !["notfound", "error"].includes(j.status) ? "Открыть в AI Поиске" : "Поручить агенту"}</button>
+      <a class="opt" href="${esc(agent.bandcampUrl(m))}" target="_blank" rel="noopener">${icon("search")}Найти на Bandcamp</a>
+      <button class="opt" data-act="link">${icon("dl")}Добавить по ссылке</button>
       <button class="opt" data-act="add">${icon("plus")}Добавить свой файл</button>
       ${m.buy ? `<a class="opt" href="${esc(m.buy)}" target="_blank" rel="noopener">Купить в iTunes</a>` : ""}
       ${ui.view === "playlist" ? `<button class="opt danger" data-act="rm">Убрать из плейлиста</button>` : ""}`,
     async (act) => {
       if (act === "agent") { if (!j || ["notfound", "error"].includes(j.status)) agent.want(m); ui.openJob = agent.jobKey(m.title, m.artist); go("agent"); }
       if (act === "add") pickFiles();
+      if (act === "link") setTimeout(() => linkFor(m), 50);
       if (act === "rm") { const p = playlists.get(ui.plId); p.items = p.items.filter((i) => !(i.m && i.m.title === m.title && i.m.artist === m.artist)); await savePlaylist(p); render(); }
     });
   }
