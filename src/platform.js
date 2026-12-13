@@ -17,7 +17,9 @@ export async function downloadAudio(url, name, onProgress) {
     try {
       await Filesystem.downloadFile({ url, path, directory: Directory.Data, recursive: true, progress: true });
     } finally { h?.remove?.(); }
-    return { file: path };
+    let size = 0;
+    try { size = (await Filesystem.stat({ path, directory: Directory.Data })).size || 0; } catch {}
+    return { file: path, size };
   }
   const r = await fetch(url);
   if (!r.ok) throw new Error("HTTP " + r.status);

@@ -18,7 +18,8 @@
 <canvas id="bg"></canvas>
 
 <header class="top">
-  <h1 id="screenTitle">Медиатека</h1>
+  <button class="icon-btn back" id="backBtn" hidden aria-label="Назад"><svg><use href="#i-back"/></svg></button>
+  <h1 id="screenTitle">Главная</h1>
   <button class="icon-btn" id="syncBadge" aria-label="Аккаунт"></button>
 </header>
 
@@ -34,10 +35,11 @@
 </div>
 
 <nav class="tabs" id="tabs">
-  <button data-tab="library" class="on"><svg><use href="#i-lib"/></svg><span>Медиатека</span></button>
+  <button data-tab="home" class="on"><svg><use href="#i-home"/></svg><span>Главная</span></button>
   <button data-tab="search"><svg><use href="#i-search"/></svg><span>Поиск</span></button>
-  <button data-tab="playlists"><svg><use href="#i-list"/></svg><span>Плейлисты</span></button>
-  <button data-tab="profile"><svg><use href="#i-user"/></svg><span>Профиль</span></button>
+  <button data-tab="library"><svg><use href="#i-lib"/></svg><span>Медиатека</span></button>
+  <button data-tab="agent"><svg><use href="#i-spark"/></svg><span>AI Поиск</span><i class="dot" id="agentDot" hidden></i></button>
+  <button data-tab="player"><svg><use href="#i-disc"/></svg><span>Плеер</span></button>
 </nav>
 
 <!-- full player -->
@@ -72,6 +74,7 @@
     <button class="icon-btn big" id="next" aria-label="Следующий"><svg><use href="#i-next"/></svg></button>
     <button class="icon-btn" id="repeat" aria-label="Повтор"><svg><use href="#i-repeat"/></svg></button>
   </div>
+  <div class="vol" id="volRow"><svg><use href="#i-vol"/></svg><input type="range" id="vol" min="0" max="100" value="100" aria-label="Громкость"></div>
 </section>
 
 <div class="sheet-back" id="sheetBack" hidden></div>
@@ -79,6 +82,8 @@
 <div class="toast" id="toast" hidden></div>
 <input type="file" id="fileIn" accept="audio/*,.mp3,.m4a,.flac,.ogg,.wav,.opus,.lrc" multiple hidden>
 <input type="file" id="csvIn" accept=".csv,text/csv" hidden>
+<input type="file" id="imgIn" accept="image/*" hidden>
+<audio id="previewAudio" preload="none"></audio>
 
 <svg width="0" height="0" style="position:absolute">
   <symbol id="i-lib" viewBox="0 0 24 24"><path d="M4 4v16M8 4v16M12 5l5 15M16 4.5l4 1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
@@ -97,6 +102,15 @@
   <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.5l-1.9-5.7-5.6-1.9L10.1 9zM18.5 3v4M16.5 5h4M5.5 17v3.5M3.8 18.8h3.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4.5V8h-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10.5a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.4 9.6 4.5 4.5 0 0 0 7 18.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
 </svg>
 

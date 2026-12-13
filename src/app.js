@@ -6,12 +6,15 @@ import * as P from "./player.js";
 import { startEmbers, coverColors } from "./bg.js";
 import { isNative, isIOS, downloadAudio, deleteFile } from "./platform.js";
 import { initSync, signIn, logOut, push, account, onAccount, configured } from "./sync.js";
+import * as C from "./catalog.js";
+import * as agent from "./agent.js";
+import { THEMES, applyTheme, currentTheme } from "./themes.js";
 
 /* ---------------- helpers ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const norm = (s) => (s || "").toLowerCase().replace(/\(.*?\)|\[.*?\]|feat\..*$/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
-const key = (title, artist) => norm(title) + "|" + norm((artist || "").split(/[;,&]| x | feat/i)[0]);
+const norm = agent.norm;
+const key = agent.jobKey;
 const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const icon = (id) => `<svg><use href="#i-${id}"/></svg>`;
@@ -47,6 +50,7 @@ function ask(title, value = "", placeholder = "") {
 let tracks = new Map();     // id -> track
 let playlists = new Map();  // id -> playlist
 let deleted = {};
+let recent = [];   // recently played track ids
 const coverURLs = new Map();
 const downloads = new Map(); // id -> progress 0..1
 
@@ -54,6 +58,7 @@ async function loadAll() {
   for (const t of await db.all("tracks")) tracks.set(t.id, t);
   for (const p of await db.all("playlists")) playlists.set(p.id, p);
   deleted = (await db.get("kv", "deleted")) || {};
+  recent = (await db.get("kv", "recent")) || [];
   if (!playlists.has("fav")) await savePlaylist({ id: "fav", name: "Избранное", items: [], createdAt: 0 }, false);
 }
 
@@ -104,6 +109,8 @@ initSync({
     for (const p of m.playlists) { const cur = playlists.get(p.id); if (!cur || p.updatedAt > (cur.updatedAt || 0)) { playlists.set(p.id, p); await db.put("playlists", p); } }
     for (const id of [...playlists.keys()]) if (deleted[id] && id !== "fav") { playlists.delete(id); await db.del("playlists", id); }
     for (const t of m.library) if (!tracks.has(t.id)) { tracks.set(t.id, t); await db.put("tracks", t); }
+    // songs added on another device still waiting for a file: hand them to this device's agent too
+    for (const p of playlists.values()) for (const it of p.items) if (it.m && !agent.jobFor(key(it.m.title, it.m.artist))) agent.want(it.m);
     for (const [id, t] of tracks) if (deleted[id] && deleted[id] >= (t.addedAt || 0)) await removeTrack(id, false);
     render();
   }
@@ -131,6 +138,7 @@ $("#fileIn").addEventListener("change", async (e) => {
     let t = [...tracks.values()].find((x) => x.source === "local" && !isDownloaded(x) && key(x.title, x.artist) === k);
     t ||= { id: "loc:" + uid(), source: "local", title: tags.title, artist: tags.artist, album: tags.album };
     t.audio = f.slice(0, f.size, f.type || "audio/mpeg");
+    t.size = f.size;
     if (tags.cover) t.cover = tags.cover;
     t.duration = (await audioDuration(f)) || t.duration || 0;
     const l = lrcByName.get(f.name.replace(/\.[^.]+$/, "").toLowerCase());
@@ -170,7 +178,7 @@ async function runDownloads() {
       const safe = (t.jamendoId || uid()) + ".mp3";
       const res = await downloadAudio(t.download, safe, (p) => { downloads.set(t.id, p); paintProgress(t.id); });
       const cur = tracks.get(t.id) || t;
-      Object.assign(cur, res);
+      Object.assign(cur, res); cur.size = res.audio?.size || res.size || 0;
       if (!cur.cover && cur.coverUrl) { try { const r = await fetch(cur.coverUrl); if (r.ok) cur.cover = await r.blob(); } catch {} }
       await saveTrack(cur);
     } catch (e) {
@@ -198,230 +206,451 @@ async function removeTrack(id, sync = true) {
 }
 
 /* ---------------- views ---------------- */
-const ui = { tab: "library", libFilter: "all", libQuery: "", openPl: null, searchQ: "", genre: "", results: [], searching: false, searchErr: "" };
+const ui = { tab: "home", view: null, song: null, plId: null, edit: false, libFilter: "all", libSort: "added", libQuery: "",
+  q: "", songs: [], free: [], searching: false, searchErr: "", top: null, openJob: null };
 const view = $("#view");
+let currentList = [];
+
+const sizeOf = (t) => t.size || t.audio?.size || 0;
+const mb = (b) => (b / 1048576).toFixed(b >= 1048576 * 100 ? 0 : 1) + " МБ";
+const plural = (n, a = "трек", b = "трека", c = "треков") => (n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? b : c);
+function empty(title, text, btn = "") { return `<div class="empty"><div class="em"></div><b>${title}</b>${text}${btn ? `<div style="margin-top:18px">${btn}</div>` : ""}</div>`; }
 
 function row(t, i, opts = {}) {
   const cur = P.state.track?.id === t.id;
   const dl = downloads.has(t.id);
+  const job = !t.id && opts.job;
   const tags = [
-    t.source === "jamendo" ? `<span class="tag">CC</span>` : "",
+    t.source === "jamendo" ? `<span class="tag">CC</span>` : t.source === "archive" ? `<span class="tag">IA</span>` : "",
     isDownloaded(t) ? "" : t.source === "local" ? `<span class="tag off">нет файла</span>` : `<span class="tag off">онлайн</span>`
   ].join("");
-  const right = opts.searchRow
+  const right = opts.free
     ? (isDownloaded(tracks.get(t.id) || t) ? `<span class="icon-btn on">${icon("check")}</span>`
       : dl ? `<span class="icon-btn" data-prog="${esc(t.id)}">…</span>`
       : t.download ? `<button class="icon-btn" data-dl="${i}" aria-label="Скачать">${icon("dl")}</button>`
       : `<button class="icon-btn" data-add="${i}" aria-label="В медиатеку">${icon("plus")}</button>`)
     : dl ? `<span class="icon-btn" data-prog="${esc(t.id)}">…</span>` : "";
+  const edit = opts.edit ? `<div class="ord"><button class="icon-btn" data-up="${i}" aria-label="Выше">${icon("up")}</button><button class="icon-btn" data-down="${i}" aria-label="Ниже">${icon("down")}</button></div><button class="icon-btn" data-rm="${i}" aria-label="Убрать">${icon("x")}</button>`
+    : `<button class="icon-btn" data-more="${i}" aria-label="Ещё">${icon("more")}</button>`;
   return `<li class="row${cur ? " playing" : ""}${playable(t) ? "" : " missing"}" data-i="${i}">
     <img class="cov" src="${esc(cover(t))}" alt="" loading="lazy">
-    <div class="tx"><b>${esc(t.title)}</b><span>${tags}${esc(t.artist)}${t.duration ? " · " + fmt(t.duration) : ""}</span></div>
-    ${right}<button class="icon-btn" data-more="${i}" aria-label="Ещё">${icon("more")}</button></li>`;
+    <div class="tx"><b>${esc(t.title)}</b><span>${tags}${esc(t.artist)}${t.duration ? " · " + fmt(t.duration) : ""}${opts.size && sizeOf(t) ? " · " + mb(sizeOf(t)) : ""}</span></div>
+    ${opts.edit ? "" : right}${edit}</li>`;
 }
 
-function empty(title, text, btn = "") { return `<div class="empty"><div class="em"></div><b>${title}</b>${text}${btn ? `<div style="margin-top:18px">${btn}</div>` : ""}</div>`; }
+// placeholder (wanted song) as a row
+function wantRow(m, i, opts = {}) {
+  const j = agent.jobFor(agent.jobKey(m.title, m.artist));
+  const st = j ? `<span class="st ${j.status}">${agent.STATUS[j.status]}</span>` : `<span class="tag off">нет</span>`;
+  const edit = opts.edit ? `<div class="ord"><button class="icon-btn" data-up="${i}">${icon("up")}</button><button class="icon-btn" data-down="${i}">${icon("down")}</button></div><button class="icon-btn" data-rm="${i}">${icon("x")}</button>`
+    : `<button class="icon-btn" data-more="${i}">${icon("more")}</button>`;
+  return `<li class="row missing" data-i="${i}"><img class="cov" src="${esc(m.cover || PH)}" alt="" loading="lazy">
+    <div class="tx"><b>${esc(m.title)}</b><span>${esc(m.artist)}</span></div>${opts.edit ? "" : st}${edit}</li>`;
+}
 
+function songRow(s, i) {
+  const j = agent.jobFor(agent.jobKey(s.title, s.artist));
+  return `<li class="row" data-song="${i}"><img class="cov" src="${esc(s.coverSmall || s.cover || PH)}" alt="" loading="lazy">
+    <div class="tx"><b>${esc(s.title)}</b><span>${s.explicit ? `<span class="tag">E</span>` : ""}${esc(s.artist)}${s.album ? " · " + esc(s.album) : ""}${s.duration ? " · " + fmt(s.duration) : ""}</span></div>
+    ${j ? `<span class="st ${j.status}">${agent.STATUS[j.status]}</span>` : ""}</li>`;
+}
+function tile(img, title, sub, attr) {
+  return `<button class="tile" ${attr}><img src="${esc(img || PH)}" alt="" loading="lazy"><b>${esc(title)}</b><span>${esc(sub || "")}</span></button>`;
+}
+
+function setHeader(title, back) {
+  $("#screenTitle").textContent = title;
+  $("#backBtn").hidden = !back;
+}
+
+/* home */
+function renderHome() {
+  setHeader("Главная");
+  const rec = recent.map((id) => tracks.get(id)).filter(Boolean).slice(0, 12);
+  const added = [...tracks.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 12);
+  const pls = sortedPlaylists();
+  const active = agent.allJobs().filter((j) => ["waiting", "searching", "checking", "downloading"].includes(j.status));
+  currentList = [];
+  view.innerHTML = `
+    ${!tracks.size ? `<div class="hero"><b>Твоя музыка, всегда с собой</b><p>Найди песню, добавь в избранное или плейлист, и AI-агент сам поищет файл, который разрешено скачать. А свои треки можно добавить прямо с телефона.</p>
+      <div class="btns" style="padding:0"><button class="btn" data-act="goSearch">${icon("search")}Найти песню</button><button class="btn ghost" data-act="add">${icon("plus")}Свои файлы</button></div></div>` : ""}
+    ${active.length ? `<div class="sec"><h2>Агент работает</h2><button data-act="goAgent">Открыть</button></div>
+      <div class="hs">${active.slice(0, 8).map((j) => tile(j.cover, j.title, agent.STATUS[j.status] + (j.status === "downloading" ? " " + Math.round((j.progress || 0) * 100) + "%" : ""), `data-goagent="1"`)).join("")}</div>` : ""}
+    ${rec.length ? `<div class="sec"><h2>Недавно слушал</h2></div><div class="hs">${rec.map((t, i) => tile(cover(t), t.title, t.artist, `data-recent="${i}"`)).join("")}</div>` : ""}
+    <div class="sec"><h2>Плейлисты</h2><button data-act="newPl">+ Новый</button></div>
+    <div class="hs">${pls.map((p) => tile(plCover(p), p.name, p.items.length + " " + plural(p.items.length), `data-pl="${esc(p.id)}"`)).join("")}</div>
+    ${added.length ? `<div class="sec"><h2>Недавно добавленные</h2><button data-act="goLib">Все</button></div><div class="hs">${added.map((t, i) => tile(cover(t), t.title, t.artist, `data-added="${i}"`)).join("")}</div>` : ""}
+    ${ui.top?.length ? `<div class="sec"><h2>Популярное сейчас</h2></div><div class="hs">${ui.top.slice(0, 20).map((s, i) => tile(s.cover, s.title, s.artist, `data-top="${i}"`)).join("")}</div>` : ""}`;
+  if (ui.top === null && isNative) { ui.top = []; C.topSongs().then((t) => { ui.top = t; if (ui.tab === "home" && !ui.view) renderHome(); }).catch(() => {}); }
+}
+
+/* search */
+function renderSearch() {
+  setHeader("Поиск");
+  currentList = ui.free;
+  view.innerHTML = `
+    <form class="field" id="sForm">${icon("search")}<input id="sQ" type="search" enterkeyhint="search" placeholder="Песня или исполнитель" value="${esc(ui.q)}"></form>
+    ${ui.searching ? `<div class="empty"><div class="em"></div>Ищу…</div>`
+      : ui.searchErr ? empty("Не получилось", esc(ui.searchErr), `<button class="btn ghost" data-act="research">${icon("retry")}Повторить</button>`)
+      : !ui.q ? (ui.top?.length ? `<h2>Популярное сейчас</h2><ul class="list">${ui.top.map(songRow).join("")}</ul>` : empty("Найди любую песню", "Например: The Weeknd, Imagine Dragons, Arctic Monkeys. Добавь её в избранное или плейлист, и агент поищет файл."))
+      : `${ui.songs.length ? `<h2>Песни</h2><ul class="list" id="songList">${ui.songs.map(songRow).join("")}</ul>` : ""}
+         ${ui.free.length ? `<h2>Можно скачать прямо сейчас</h2><p class="pad sub" style="margin:-4px 0 6px">Jamendo · Creative Commons</p><ul class="list">${ui.free.map((t, i) => row(tracks.get(t.id) || t, i, { free: true })).join("")}</ul>` : ""}
+         ${!ui.songs.length && !ui.free.length ? empty("Ничего не найдено", "Попробуй написать по-другому") : ""}`}`;
+  $("#sForm").onsubmit = (e) => { e.preventDefault(); ui.q = $("#sQ").value.trim(); $("#sQ").blur(); doSearch(); };
+}
+async function doSearch() {
+  if (!ui.q) return renderSearch();
+  ui.searching = true; ui.searchErr = ""; renderSearch();
+  const [a, b] = await Promise.allSettled([C.searchSongs(ui.q), J.hasKey() ? J.search(ui.q, { limit: 10 }) : Promise.resolve([])]);
+  ui.songs = a.status === "fulfilled" ? a.value : [];
+  ui.free = b.status === "fulfilled" ? b.value : [];
+  if (a.status === "rejected" && b.status === "rejected") ui.searchErr = navigator.onLine ? a.reason.message : "Нет интернета";
+  ui.searching = false;
+  if (ui.tab === "search" && !ui.view) renderSearch();
+}
+
+/* song page */
+function renderSong() {
+  const s = ui.song;
+  setHeader("Песня", true);
+  const k = agent.jobKey(s.title, s.artist), j = agent.jobFor(k);
+  const owned = [...tracks.values()].find((t) => agent.jobKey(t.title, t.artist) === k && playable(t));
+  const fav = playlists.get("fav").items.some((i) => (i.id && i.id === owned?.id) || (i.m && agent.jobKey(i.m.title, i.m.artist) === k));
+  const prev = $("#previewAudio");
+  const playingPrev = !prev.paused && prev.dataset.src === s.preview;
+  view.innerHTML = `
+    <div class="song"><img src="${esc(s.cover || PH)}" alt=""><b>${esc(s.title)}</b>
+      <div class="sub">${esc(s.artist)}</div>
+      <div class="sub">${[s.album, s.year, s.genre, s.duration ? fmt(s.duration) : ""].filter(Boolean).map(esc).join(" · ")}</div>
+      <div class="btns">
+        ${owned ? `<button class="btn" data-act="songPlay">${icon("play")}Слушать</button>` : ""}
+        ${s.preview ? `<button class="btn ${owned ? "ghost" : ""}" data-act="preview">${icon(playingPrev ? "pause" : "play")}${playingPrev ? "Пауза" : "30 секунд"}</button>` : ""}
+        <button class="btn ghost" data-act="songFav" style="${fav ? "color:var(--ember)" : ""}">${icon("heart")}${fav ? "В избранном" : "В избранное"}</button>
+        <button class="btn ghost" data-act="songPl">${icon("list")}В плейлист</button>
+      </div></div>
+    ${j ? jobCard(j, true) : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист. Агент поищет её там, где автор разрешил скачивание, и сохранит на телефон. Если такого источника нет, песню можно купить или добавить своим файлом.</p></div>`}`;
+}
+
+/* library */
 function libraryList() {
   const q = norm(ui.libQuery);
-  return [...tracks.values()]
-    .filter((t) => ui.libFilter === "all" || (ui.libFilter === "dl" && isDownloaded(t)) || (ui.libFilter === "local" && t.source === "local") || (ui.libFilter === "jm" && t.source === "jamendo"))
-    .filter((t) => !q || norm(t.title + t.artist + t.album).includes(q))
-    .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  const f = ui.libFilter;
+  let list = f === "fav" ? playlists.get("fav").items.map((i) => (i.id ? tracks.get(i.id) : null)).filter(Boolean)
+    : f === "recentPlay" ? recent.map((id) => tracks.get(id)).filter(Boolean)
+    : [...tracks.values()];
+  if (f === "dl") list = list.filter(isDownloaded);
+  if (q) list = list.filter((t) => norm(t.title + t.artist + t.album).includes(q));
+  const by = ui.libSort;
+  if (f !== "recentPlay" && f !== "fav" || by !== "added") list = [...list].sort(
+    by === "title" ? (a, b) => a.title.localeCompare(b.title, "ru") : by === "artist" ? (a, b) => (a.artist + a.title).localeCompare(b.artist + b.title, "ru")
+      : by === "size" ? (a, b) => sizeOf(b) - sizeOf(a) : (a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  return list;
 }
-
-let currentList = [];
 function renderLibrary() {
-  $("#screenTitle").textContent = "Медиатека";
-  const list = currentList = libraryList();
-  const chips = [["all", "Все"], ["dl", "Скачанные"], ["local", "Мои файлы"], ["jm", "Jamendo"]]
+  setHeader("Медиатека");
+  const chips = [["all", "Все"], ["fav", "Избранное"], ["pl", "Плейлисты"], ["recentAdd", "Недавно добавленные"], ["recentPlay", "Недавно слушал"], ["dl", "Скачанные"]]
     .map(([k, l]) => `<button class="chip${ui.libFilter === k ? " on" : ""}" data-filter="${k}">${l}</button>`).join("");
+  if (ui.libFilter === "pl") {
+    currentList = [];
+    view.innerHTML = `<div class="chips">${chips}</div>
+      <div class="btns" style="margin:4px 0 14px"><button class="btn" data-act="newPl">${icon("plus")}Новый</button><button class="btn ghost" data-act="csv">Из Spotify (CSV)</button></div>
+      <div class="cards">${sortedPlaylists().map((p) => `<button class="card" data-pl="${esc(p.id)}">${mosaic(p)}<b>${esc(p.name)}</b><span class="sub">${p.items.length} ${plural(p.items.length)}</span></button>`).join("")}</div>`;
+    return;
+  }
+  if (ui.libFilter === "recentAdd") ui.libSort = "added";
+  const list = currentList = libraryList();
+  const total = [...tracks.values()].reduce((s, t) => s + sizeOf(t), 0), dlN = [...tracks.values()].filter(isDownloaded).length;
   view.innerHTML = `
     <div class="field">${icon("search")}<input id="libQ" placeholder="Искать в медиатеке" value="${esc(ui.libQuery)}"></div>
     <div class="chips">${chips}</div>
-    <div class="btns" style="margin-bottom:6px">
-      <button class="btn" data-act="add">${icon("plus")}Добавить файлы</button>
-      ${list.length ? `<button class="btn ghost" data-act="shuffleAll">${icon("shuffle")}Перемешать</button>` : ""}
+    <div class="stat"><div><b>${tracks.size}</b><span>${plural(tracks.size)}</span></div><div><b>${dlN}</b><span>на телефоне</span></div><div><b>${mb(total)}</b><span>занято</span></div></div>
+    <div class="btns" style="margin-bottom:6px;align-items:center">
+      <button class="btn" data-act="add">${icon("plus")}Файлы</button>
+      ${list.length ? `<button class="btn ghost" data-act="shuffleAll">${icon("shuffle")}</button>` : ""}
+      <select class="select" id="libSort" aria-label="Сортировка">${[["added", "Сначала новые"], ["title", "По названию"], ["artist", "По исполнителю"], ["size", "По размеру"]].map(([k, l]) => `<option value="${k}"${ui.libSort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
     </div>
-    ${list.length ? `<ul class="list">${list.map((t, i) => row(t, i)).join("")}</ul>`
-      : tracks.size ? empty("Ничего не нашлось", "Попробуй другой запрос или фильтр")
-      : empty("Здесь пока тихо", "Добавь свои треки с телефона или найди бесплатную музыку во вкладке «Поиск»")}`;
+    ${list.length ? `<ul class="list">${list.map((t, i) => row(t, i, { size: true })).join("")}</ul>`
+      : tracks.size ? empty("Здесь пусто", "Попробуй другой фильтр или запрос")
+      : empty("Медиатека пока пустая", "Добавь свои файлы или найди песню во вкладке «Поиск»")}`;
   const qi = $("#libQ");
   qi.oninput = () => { ui.libQuery = qi.value; const pos = qi.selectionStart; renderLibrary(); const n = $("#libQ"); n.focus(); n.setSelectionRange(pos, pos); };
+  $("#libSort").onchange = (e) => { ui.libSort = e.target.value; renderLibrary(); };
 }
 
-function renderSearch() {
-  $("#screenTitle").textContent = "Поиск";
-  if (!J.hasKey()) {
-    view.innerHTML = `<div class="panel"><b>Поиск музыки ещё не подключён</b><p>Нужен бесплатный Client ID с devportal.jamendo.com. Его вписывают в config.js.</p></div>`;
-    return;
-  }
-  currentList = ui.results;
-  const chips = J.GENRES.map(([k, l]) => `<button class="chip${ui.genre === k && !ui.searchQ ? " on" : ""}" data-genre="${k}">${l}</button>`).join("");
-  view.innerHTML = `
-    <form class="field" id="sForm">${icon("search")}<input id="sQ" type="search" enterkeyhint="search" placeholder="Исполнитель или трек" value="${esc(ui.searchQ)}"></form>
-    <div class="chips">${chips}</div>
-    <p class="pad sub" style="margin:0 0 6px">Бесплатная музыка с Jamendo под лицензиями Creative Commons</p>
-    ${ui.searching ? `<div class="empty"><div class="em"></div>Ищу…</div>`
-      : ui.searchErr ? empty("Не получилось", esc(ui.searchErr))
-      : ui.results.length ? `<ul class="list">${ui.results.map((t, i) => row(tracks.get(t.id) || t, i, { searchRow: true })).join("")}</ul>`
-      : empty("Ничего не найдено", "На Jamendo нет мейнстрима, но много хорошей независимой музыки. Попробуй жанр выше.")}`;
-  $("#sForm").onsubmit = (e) => { e.preventDefault(); ui.searchQ = $("#sQ").value.trim(); $("#sQ").blur(); doSearch(); };
+function sortedPlaylists() { return [...playlists.values()].sort((a, b) => (a.id === "fav" ? -1 : b.id === "fav" ? 1 : (b.updatedAt || 0) - (a.updatedAt || 0))); }
+const plCovers = new Map();
+function plCover(p) {
+  if (p.cover instanceof Blob) { if (!plCovers.has(p.id) || plCovers.get(p.id).b !== p.cover) plCovers.set(p.id, { b: p.cover, u: URL.createObjectURL(p.cover) }); return plCovers.get(p.id).u; }
+  const first = p.items.map((i) => (i.id ? cover(tracks.get(i.id)) : i.m?.cover)).find((x) => x && x !== PH);
+  return first || PH;
 }
-async function doSearch() {
-  ui.searching = true; ui.searchErr = ""; renderSearch();
-  try { ui.results = await J.search(ui.searchQ, { tag: ui.searchQ ? "" : ui.genre }); }
-  catch (e) { ui.results = []; ui.searchErr = navigator.onLine ? e.message : "Нет интернета"; }
-  ui.searching = false; if (ui.tab === "search") renderSearch();
-}
-
 function mosaic(p) {
+  if (p.cover instanceof Blob) return `<div class="mosaic one"><img src="${esc(plCover(p))}" alt=""></div>`;
   if (p.id === "fav") return `<div class="mosaic fav">${icon("heart")}</div>`;
-  const imgs = p.items.map((i) => i.id && tracks.get(i.id)).filter(Boolean).slice(0, 4).map(cover);
-  if (!imgs.length) return `<div class="mosaic one"><img src="${PH}" alt=""></div>`;
-  if (imgs.length < 4) return `<div class="mosaic one"><img src="${esc(imgs[0])}" alt=""></div>`;
+  const imgs = p.items.map((i) => (i.id ? (tracks.get(i.id) ? cover(tracks.get(i.id)) : null) : i.m?.cover)).filter(Boolean).slice(0, 4);
+  if (imgs.length < 4) return `<div class="mosaic one"><img src="${esc(imgs[0] || PH)}" alt=""></div>`;
   return `<div class="mosaic">${imgs.map((s) => `<img src="${esc(s)}" alt="">`).join("")}</div>`;
 }
 
-function renderPlaylists() {
-  if (ui.openPl && playlists.has(ui.openPl)) return renderPlaylist(playlists.get(ui.openPl));
-  ui.openPl = null;
-  $("#screenTitle").textContent = "Плейлисты";
-  const pls = [...playlists.values()].sort((a, b) => (a.id === "fav" ? -1 : b.id === "fav" ? 1 : (b.updatedAt || 0) - (a.updatedAt || 0)));
-  view.innerHTML = `
-    <div class="btns" style="margin-bottom:14px">
-      <button class="btn" data-act="newPl">${icon("plus")}Новый</button>
-      <button class="btn ghost" data-act="csv">Из Spotify (CSV)</button>
-    </div>
-    <div class="cards">${pls.map((p) => `<button class="card" data-pl="${esc(p.id)}">${mosaic(p)}<b>${esc(p.name)}</b><span class="sub">${p.items.length} ${plural(p.items.length)}</span></button>`).join("")}</div>`;
+/* playlist page */
+function plItems(p) {
+  return p.items.map((it) => (it.id ? tracks.get(it.id) : null) || (it.m ? { want: it.m, title: it.m.title, artist: it.m.artist, missing: true } : null)).filter(Boolean);
 }
-const plural = (n) => (n % 10 === 1 && n % 100 !== 11 ? "трек" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "трека" : "треков");
-
-function renderPlaylist(p) {
-  $("#screenTitle").textContent = p.name;
-  const items = p.items.map((it) => (it.id ? tracks.get(it.id) : null) || (it.m ? { id: "m:" + it.m.title + it.m.artist, missing: true, title: it.m.title, artist: it.m.artist, source: "missing" } : null)).filter(Boolean);
-  currentList = items;
+function renderPlaylist() {
+  const p = playlists.get(ui.plId);
+  if (!p) { ui.view = null; return render(); }
+  setHeader(p.name, true);
+  const items = currentList = plItems(p);
   const miss = items.filter((t) => t.missing).length;
   const canDl = items.filter((t) => t.source === "jamendo" && t.download && !isDownloaded(t)).length;
   view.innerHTML = `
-    <div class="btns" style="margin-bottom:8px">
-      <button class="btn ghost" data-act="back">‹ Назад</button>
-      ${items.length - miss ? `<button class="btn" data-act="plPlay">${icon("play")}Играть</button><button class="btn ghost" data-act="plShuffle">${icon("shuffle")}</button>` : ""}
-      ${canDl ? `<button class="btn ghost" data-act="plDl">${icon("dl")}Скачать (${canDl})</button>` : ""}
-      ${p.id !== "fav" ? `<button class="btn ghost" data-act="plMore">${icon("more")}</button>` : ""}
+    <div style="display:flex;gap:14px;align-items:center;padding:0 18px 14px">
+      <div style="width:96px;flex:none">${mosaic(p).replace('class="mosaic', 'style="margin:0;border-radius:14px" class="mosaic')}</div>
+      <div><b style="font-size:18px">${esc(p.name)}</b><div class="sub">${items.length} ${plural(items.length)}${miss ? ` · ждут агента: ${miss}` : ""}</div></div>
     </div>
-    ${miss ? `<p class="pad sub">Не хватает треков: ${miss}. Добавь их своими файлами, и они встанут на место сами.</p>` : ""}
-    ${items.length ? `<ul class="list">${items.map((t, i) => (t.missing
-      ? `<li class="row missing" data-i="${i}"><img class="cov" src="${PH}" alt=""><div class="tx"><b>${esc(t.title)}</b><span><span class="tag off">нет</span>${esc(t.artist)}</span></div><button class="icon-btn" data-more="${i}">${icon("more")}</button></li>`
-      : row(t, i))).join("")}</ul>`
-      : empty("Плейлист пустой", "Добавляй треки через ⋯ в медиатеке или в поиске")}`;
+    <div class="btns" style="margin-bottom:8px">
+      ${items.length - miss ? `<button class="btn" data-act="plPlay">${icon("play")}Играть</button><button class="btn ghost" data-act="plShuffle">${icon("shuffle")}</button>` : ""}
+      ${canDl ? `<button class="btn ghost" data-act="plDl">${icon("dl")}${canDl}</button>` : ""}
+      ${miss ? `<button class="btn ghost" data-act="plAgent">${icon("spark")}Искать</button>` : ""}
+      <button class="btn ghost" data-act="plEdit">${ui.edit ? "Готово" : "Изменить"}</button>
+      <button class="btn ghost" data-act="plMore">${icon("more")}</button>
+    </div>
+    ${items.length ? `<ul class="list">${items.map((t, i) => (t.missing ? wantRow(t.want, i, { edit: ui.edit }) : row(t, i, { edit: ui.edit }))).join("")}</ul>`
+      : empty("Плейлист пустой", "Найди песни во вкладке «Поиск» и добавь сюда")}`;
 }
 
-async function renderProfile() {
-  $("#screenTitle").textContent = "Профиль";
+/* agent page */
+function jobCard(j, open) {
+  const exp = open || ui.openJob === j.id;
+  const tr = j.trackId && tracks.get(j.trackId);
+  return `<div class="job" data-job="${esc(j.id)}">
+    <div class="job-h" data-jobtoggle="${esc(j.id)}"><img src="${esc(j.cover || PH)}" alt="" loading="lazy">
+      <div class="tx"><b>${esc(j.title)}</b><span>${esc(j.artist)}</span></div><span class="st ${j.status}">${agent.STATUS[j.status]}</span></div>
+    ${j.status === "downloading" ? `<div class="bar"><i style="width:${Math.round((j.progress || 0) * 100)}%"></i></div>` : ""}
+    ${exp ? `<ul class="log">${j.steps.map((s) => `<li class="${s.kind}">${esc(s.text)}</li>`).join("")}</ul>` : ""}
+    <div class="job-acts">
+      ${j.status === "completed" && tr ? `<button class="mini-btn acc" data-jplay="${esc(j.id)}">${icon("play")}Слушать</button>` : ""}
+      ${["notfound", "error"].includes(j.status) ? `<button class="mini-btn" data-jretry="${esc(j.id)}">${icon("retry")}Повторить</button>` : ""}
+      ${j.status === "notfound" && j.buy ? `<a class="mini-btn" href="${esc(j.buy)}" target="_blank" rel="noopener">Купить в iTunes</a>` : ""}
+      ${j.status === "notfound" ? `<button class="mini-btn" data-act="add">${icon("plus")}Свой файл</button>` : ""}
+      ${!exp ? `<button class="mini-btn" data-jobtoggle="${esc(j.id)}">Шаги</button>` : ""}
+      ${["completed", "notfound", "error", "waiting"].includes(j.status) ? `<button class="mini-btn" data-jdel="${esc(j.id)}">${icon("x")}</button>` : ""}
+    </div></div>`;
+}
+function renderAgent() {
+  setHeader("AI Поиск");
+  const js = agent.allJobs();
+  const n = (s) => js.filter((j) => s.includes(j.status)).length;
+  view.innerHTML = `
+    <div class="stat"><div><b>${n(["waiting", "searching", "checking", "downloading"])}</b><span>в работе</span></div><div><b>${n(["completed"])}</b><span>скачано</span></div><div><b>${n(["notfound", "error"])}</b><span>не найдено</span></div></div>
+    <p class="pad sub" style="margin:0 0 12px">Агент ищет каждую песню из избранного и плейлистов в Jamendo и Internet Archive, сверяет название, исполнителя и длительность, проверяет лицензию и скачивает только то, что разрешено. Сервисы с защитой вроде Spotify он не трогает.</p>
+    ${js.length ? js.map((j) => jobCard(j)).join("") + (n(["completed"]) ? `<div class="btns" style="justify-content:center"><button class="btn ghost" data-act="clearJobs">Убрать готовые</button></div>` : "")
+      : empty("Пока пусто", "Найди песню во вкладке «Поиск» и добавь её в избранное или плейлист", `<button class="btn" data-act="goSearch">${icon("search")}К поиску</button>`)}`;
+}
+
+/* settings */
+async function renderSettings() {
+  setHeader("Настройки", true);
   const used = await usage();
-  const dlCount = [...tracks.values()].filter(isDownloaded).length;
-  const a = account;
+  const a = account, th = currentTheme();
   const acc = !configured()
-    ? `<b>Синхронизация</b><p>Вход через Google ещё не настроен (нужен firebaseConfig в config.js).</p>`
+    ? `<b>Синхронизация</b><p>Вход через Google не настроен.</p>`
     : a.user
       ? `<div style="display:flex;gap:12px;align-items:center">${a.user.photo ? `<img src="${esc(a.user.photo)}" referrerpolicy="no-referrer" style="width:48px;height:48px;border-radius:50%">` : ""}<div><b>${esc(a.user.name || "")}</b><div class="sub">${esc(a.user.email || "")}</div></div></div>
          <p>${a.status === "ok" ? `Синхронизировано ${new Date(a.lastSync).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : a.status === "error" ? "Ошибка: " + esc(a.error) : "Синхронизирую…"}</p>
          <button class="btn ghost" data-act="logout">Выйти</button>`
-      : `<b>Войди, чтобы не потерять музыку</b><p>Плейлисты, избранное и медиатека будут одинаковыми на Android и iPhone.</p>
-         <button class="btn" data-act="login">Войти через Google</button>`;
+      : `<b>Войди, чтобы не потерять музыку</b><p>Плейлисты, избранное и медиатека будут одинаковыми на Android и iPhone.</p><button class="btn" data-act="login">Войти через Google</button>`;
   view.innerHTML = `
     <div class="panel">${acc}</div>
+    <div class="panel"><b>Тема</b><p>Цвета всего приложения и частиц на фоне</p>
+      <div class="swatches">${Object.entries(THEMES).map(([id, t]) => `<button class="sw${id === th ? " on" : ""}" data-theme="${id}" style="background:${t.bg};color:${t.ink}"><i><s style="background:${t.acc}"></s><s style="background:${t.acc2}"></s><s style="background:${t.bg3}"></s></i>${t.name}</button>`).join("")}</div></div>
+    <div class="panel"><b>Страна каталога</b><p>Откуда брать поиск и популярное</p>
+      <select class="select" id="country">${C.COUNTRIES.map(([k, l]) => `<option value="${k}"${C.getCountry() === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="panel">
-      <div class="kv"><span>Треков в медиатеке</span><b>${tracks.size}</b></div>
-      <div class="kv"><span>Скачано на телефон</span><b>${dlCount}</b></div>
+      <div class="kv"><span>Треков</span><b>${tracks.size}</b></div>
+      <div class="kv"><span>Скачано на телефон</span><b>${[...tracks.values()].filter(isDownloaded).length}</b></div>
       <div class="kv"><span>Плейлистов</span><b>${playlists.size}</b></div>
-      <div class="kv"><span>Занято места</span><b>${(used / 1048576).toFixed(used > 1e9 ? 0 : 1)} МБ</b></div>
+      <div class="kv"><span>Занято места</span><b>${mb(used)}</b></div>
     </div>
-    <div class="panel"><b>Как перенести плейлист из Spotify</b>
-      <p>Открой exportify.app в браузере, войди через Spotify и скачай нужный плейлист в CSV. Потом в «Плейлисты» нажми «Из Spotify (CSV)». Ember найдёт треки, которые уже есть у тебя или бесплатно лежат на Jamendo, а остальные отметит, чтобы ты добавил их своими файлами.</p></div>
+    <div class="panel"><b>Перенос плейлиста из Spotify</b>
+      <p>Открой exportify.app, войди через Spotify и скачай плейлист в CSV. Потом в Медиатеке → Плейлисты нажми «Из Spotify (CSV)». Треки, которых у тебя нет, получит агент.</p></div>
     <div class="panel"><b>Откуда музыка</b>
-      <p>Твои файлы и треки с Jamendo под лицензиями Creative Commons. Скачиваются только треки, у которых автор разрешил загрузку. Тексты песен берутся из LRCLIB или из твоих .lrc файлов. Реклама не показывается.</p>
-      ${!isNative && isIOS ? `<p>На iPhone открой этот сайт в Safari, нажми «Поделиться» → «На экран Домой», и Ember будет запускаться как приложение.</p>` : ""}</div>
-    <p class="pad sub" style="text-align:center">Ember 1.0</p>`;
+      <p>Поиск и обложки берутся из каталога iTunes. Скачиваются только файлы со свободной лицензией (Jamendo, Internet Archive) и твои собственные. Тексты песен приходят из LRCLIB. Рекламы нет.</p>
+      ${!isNative && isIOS ? `<p>На iPhone: «Поделиться» → «На экран Домой», и Ember будет запускаться как приложение.</p>` : ""}</div>
+    <p class="pad sub" style="text-align:center">Ember 2.0</p>`;
+  $("#country").onchange = (e) => { C.setCountry(e.target.value); ui.top = null; ui.songs = []; toast("Страна изменена"); };
 }
 
 function render() {
-  if (ui.tab === "library") renderLibrary();
+  if (ui.view === "song") renderSong();
+  else if (ui.view === "playlist") renderPlaylist();
+  else if (ui.view === "settings") renderSettings();
+  else if (ui.tab === "home") renderHome();
   else if (ui.tab === "search") renderSearch();
-  else if (ui.tab === "playlists") renderPlaylists();
-  else renderProfile();
-  paintBadge(); paintFav();
+  else if (ui.tab === "library") renderLibrary();
+  else if (ui.tab === "agent") renderAgent();
+  paintBadge(); paintFav(); paintAgentDot();
 }
+function go(tab) {
+  ui.tab = tab; ui.view = null; ui.edit = false;
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab));
+  view.scrollTop = 0; render();
+}
+function open(v, extra = {}) { Object.assign(ui, extra, { view: v }); view.scrollTop = 0; render(); }
+function paintAgentDot() { $("#agentDot").hidden = !agent.allJobs().some((j) => ["searching", "checking", "downloading"].includes(j.status)); }
 
 /* ---------------- events ---------------- */
 $("#tabs").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  if (ui.tab === b.dataset.tab && b.dataset.tab === "playlists") ui.openPl = null;
-  ui.tab = b.dataset.tab;
-  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
-  view.scrollTop = 0; render();
-  if (ui.tab === "search" && J.hasKey() && !ui.results.length && !ui.searching) doSearch();
+  if (b.dataset.tab === "player") { if (!P.state.track) return toast("Сначала включи какую-нибудь песню"); return openFull(); }
+  go(b.dataset.tab);
 };
-$("#syncBadge").onclick = () => $('#tabs [data-tab="profile"]').click();
+$("#backBtn").onclick = () => { ui.view = null; ui.edit = false; render(); };
+$("#syncBadge").onclick = () => open("settings");
+
+// adds a catalog song: real track if we have it, otherwise a placeholder + agent job
+async function addSong(s, playlistId) {
+  const k = agent.jobKey(s.title, s.artist);
+  const owned = [...tracks.values()].find((t) => agent.jobKey(t.title, t.artist) === k);
+  const p = playlists.get(playlistId);
+  const has = p.items.some((i) => (owned && i.id === owned.id) || (i.m && agent.jobKey(i.m.title, i.m.artist) === k));
+  if (has) return toast("Уже есть в «" + p.name + "»");
+  const item = owned ? { id: owned.id } : { m: { title: s.title, artist: s.artist, album: s.album, duration: s.duration, cover: s.cover, buy: s.buy } };
+  if (playlistId === "fav") p.items.unshift(item); else p.items.push(item);
+  await savePlaylist(p);
+  if (!owned) { agent.want(s); toast("Добавлено. Агент начал поиск"); } else toast("Добавлено в «" + p.name + "»");
+  render();
+}
+function pickPlaylist(onPick) {
+  const pls = sortedPlaylists();
+  sheet(`<h3>Добавить в плейлист</h3>${pls.map((p) => `<button class="opt" data-act="${esc(p.id)}">${p.id === "fav" ? icon("heart") : icon("list")}${esc(p.name)}</button>`).join("")}<button class="opt" data-act="__new">${icon("plus")}Новый плейлист</button>`,
+    async (pid) => {
+      if (pid === "__new") { const n = await ask("Новый плейлист", "", "Название"); if (!n) return; const p = { id: "pl:" + uid(), name: n, items: [] }; await savePlaylist(p); pid = p.id; }
+      onPick(pid);
+    });
+}
 
 view.addEventListener("click", async (e) => {
-  const d = e.target.closest("[data-act],[data-filter],[data-genre],[data-pl],[data-dl],[data-add],[data-more],.row");
+  const d = e.target.closest("[data-act],[data-filter],[data-pl],[data-dl],[data-add],[data-more],[data-song],[data-top],[data-recent],[data-added],[data-goagent],[data-jobtoggle],[data-jretry],[data-jdel],[data-jplay],[data-theme],[data-up],[data-down],[data-rm],.row");
   if (!d) return;
   const ds = d.dataset;
   if (ds.filter) { ui.libFilter = ds.filter; return renderLibrary(); }
-  if (ds.genre != null) { ui.genre = ds.genre; ui.searchQ = ""; return doSearch(); }
-  if (ds.pl) { ui.openPl = ds.pl; view.scrollTop = 0; return render(); }
+  if (ds.pl) return open("playlist", { plId: ds.pl, edit: false });
+  if (ds.song != null) return open("song", { song: ui.q ? ui.songs[+ds.song] : ui.top[+ds.song] });
+  if (ds.top != null) return open("song", { song: ui.top[+ds.top] });
+  if (ds.recent != null) { const l = recent.map((id) => tracks.get(id)).filter(Boolean).slice(0, 12); return playFrom(l, +ds.recent); }
+  if (ds.added != null) { const l = [...tracks.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 12); return playFrom(l, +ds.added); }
+  if (ds.goagent) return go("agent");
+  if (ds.jobtoggle) { ui.openJob = ui.openJob === ds.jobtoggle ? null : ds.jobtoggle; return render(); }
+  if (ds.jretry) return agent.retry(ds.jretry);
+  if (ds.jdel) return agent.remove(ds.jdel);
+  if (ds.jplay) { const j = agent.jobFor(ds.jplay); const t = tracks.get(j.trackId); return t && P.playList([t], 0); }
+  if (ds.theme) { const t = applyTheme(ds.theme); embers.setPalette(t.dots); return renderSettings(); }
+  if (ds.up || ds.down || ds.rm) {
+    const p = playlists.get(ui.plId), i = +(ds.up ?? ds.down ?? ds.rm);
+    if (ds.rm != null) p.items.splice(i, 1);
+    else { const j = ds.up != null ? i - 1 : i + 1; if (j < 0 || j >= p.items.length) return; [p.items[i], p.items[j]] = [p.items[j], p.items[i]]; }
+    await savePlaylist(p); return renderPlaylist();
+  }
   if (ds.dl) { const t = currentList[+ds.dl]; await saveTrack({ ...t, ...(tracks.get(t.id) || {}) }); return queueDownload(tracks.get(t.id)); }
   if (ds.add) { const t = currentList[+ds.add]; if (!tracks.has(t.id)) await saveTrack({ ...t }); toast("Добавлено в медиатеку"); return render(); }
   if (ds.more) return trackMenu(currentList[+ds.more]);
   if (ds.act) return actions[ds.act]?.();
   if (d.classList.contains("row")) {
     const t = currentList[+ds.i];
+    if (!t || ui.edit) return;
     if (t.missing) return trackMenu(t);
-    const list = currentList.filter((x) => !x.missing && playable(x));
-    const idx = list.findIndex((x) => x.id === t.id);
-    if (idx < 0) return toast(t.source === "local" ? "Файла нет на этом устройстве, добавь его заново" : "Трек недоступен");
-    P.playList(list, idx);
+    playFrom(currentList, +ds.i);
   }
 });
+function playFrom(list, i) {
+  const t = list[i];
+  const ok = list.filter((x) => !x.missing && playable(x));
+  const idx = ok.findIndex((x) => x.id === t.id);
+  if (idx < 0) return toast(t.source === "local" ? "Файла нет на этом устройстве, добавь его заново" : "Трек недоступен");
+  stopPreview(); P.playList(ok, idx);
+}
+
+const prevA = $("#previewAudio");
+function stopPreview() { if (!prevA.paused) prevA.pause(); }
+prevA.onended = prevA.onpause = () => ui.view === "song" && renderSong();
 
 const actions = {
   add: pickFiles,
-  shuffleAll: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); P.playList(l, (Math.random() * l.length) | 0); paintModes(); },
-  back: () => { ui.openPl = null; render(); },
-  newPl: async () => { const n = await ask("Новый плейлист", "", "Название"); if (n) { await savePlaylist({ id: "pl:" + uid(), name: n, items: [] }); render(); } },
+  goSearch: () => { go("search"); setTimeout(() => $("#sQ")?.focus(), 50); },
+  goAgent: () => go("agent"),
+  goLib: () => { ui.libFilter = "recentAdd"; go("library"); },
+  research: doSearch,
+  clearJobs: () => agent.clearFinished(),
+  shuffleAll: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
+  newPl: async () => { const n = await ask("Новый плейлист", "", "Название"); if (n) { const p = { id: "pl:" + uid(), name: n, items: [] }; await savePlaylist(p); open("playlist", { plId: p.id }); } },
   csv: () => $("#csvIn").click(),
-  plPlay: () => { const l = currentList.filter(playable); P.setShuffle(false); paintModes(); P.playList(l, 0); },
-  plShuffle: () => { const l = currentList.filter(playable); P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
+  songPlay: () => { const k = agent.jobKey(ui.song.title, ui.song.artist); const t = [...tracks.values()].find((x) => agent.jobKey(x.title, x.artist) === k && playable(x)); if (t) P.playList([t], 0); },
+  preview: () => {
+    const s = ui.song;
+    if (!prevA.paused && prevA.dataset.src === s.preview) { prevA.pause(); return; }
+    P.pause(); prevA.src = prevA.dataset.src = s.preview; prevA.play().catch(() => toast("Превью не загрузилось")); setTimeout(renderSong, 50);
+  },
+  songFav: async () => {
+    const s = ui.song, k = agent.jobKey(s.title, s.artist), f = playlists.get("fav");
+    const idx = f.items.findIndex((i) => (i.m && agent.jobKey(i.m.title, i.m.artist) === k) || (i.id && tracks.get(i.id) && agent.jobKey(tracks.get(i.id).title, tracks.get(i.id).artist) === k));
+    if (idx >= 0) { f.items.splice(idx, 1); await savePlaylist(f); toast("Убрано из избранного"); return render(); }
+    addSong(s, "fav");
+  },
+  songPl: () => pickPlaylist((pid) => addSong(ui.song, pid)),
+  plPlay: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(false); paintModes(); P.playList(l, 0); },
+  plShuffle: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
   plDl: () => currentList.filter((t) => t.source === "jamendo" && t.download && !isDownloaded(t)).forEach(queueDownload),
+  plAgent: () => { currentList.filter((t) => t.missing).forEach((t) => { const j = agent.jobFor(agent.jobKey(t.title, t.artist)); if (!j || ["notfound", "error"].includes(j.status)) agent.want(t.want); }); toast("Агент ищет недостающие треки"); go("agent"); },
+  plEdit: () => { ui.edit = !ui.edit; renderPlaylist(); },
   plMore: () => {
-    const p = playlists.get(ui.openPl);
-    sheet(`<h3>${esc(p.name)}</h3><button class="opt" data-act="rename">Переименовать</button><button class="opt danger" data-act="del">Удалить плейлист</button>`,
-      async (act) => {
-        if (act === "rename") { const n = await ask("Название", p.name); if (n) { p.name = n; await savePlaylist(p); render(); } }
-        if (act === "del") { playlists.delete(p.id); await db.del("playlists", p.id); await markDeleted(p.id); push(); ui.openPl = null; render(); toast("Плейлист удалён"); }
-      });
+    const p = playlists.get(ui.plId);
+    sheet(`<h3>${esc(p.name)}</h3>
+      <button class="opt" data-act="cover">Сменить обложку</button>
+      ${p.cover ? `<button class="opt" data-act="uncover">Убрать свою обложку</button>` : ""}
+      ${p.id !== "fav" ? `<button class="opt" data-act="rename">Переименовать</button><button class="opt danger" data-act="del">Удалить плейлист</button>` : ""}`,
+    async (act) => {
+      if (act === "cover") { imgTarget = p.id; $("#imgIn").click(); }
+      if (act === "uncover") { delete p.cover; await savePlaylist(p, false); render(); }
+      if (act === "rename") { const n = await ask("Название", p.name); if (n) { p.name = n; await savePlaylist(p); render(); } }
+      if (act === "del") { playlists.delete(p.id); await db.del("playlists", p.id); await markDeleted(p.id); push(); ui.view = null; render(); toast("Плейлист удалён"); }
+    });
   },
   login: async () => { try { await signIn(); } catch (e) { toast("Не удалось войти: " + (e.message || e)); } },
   logout: async () => { await logOut(); render(); }
 };
 
+let imgTarget = null;
+$("#imgIn").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  const p = playlists.get(imgTarget); imgTarget = null;
+  if (!f || !p) return;
+  // shrink to 600px so the database stays small
+  try {
+    const bmp = await createImageBitmap(f), s = Math.min(1, 600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = bmp.width * s; c.height = bmp.height * s;
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    p.cover = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+  } catch { p.cover = f; }
+  await savePlaylist(p, false); render(); toast("Обложка обновлена");
+});
+
 function trackMenu(t) {
   if (t.missing) {
-    return sheet(`<h3>${esc(t.title)}</h3><p class="pad sub">Этого трека пока нет. Добавь его своим файлом, и он сам встанет в плейлист.</p>
-      <button class="opt" data-act="add">${icon("plus")}Добавить файлы</button>
-      ${J.hasKey() ? `<button class="opt" data-act="find">${icon("search")}Поискать на Jamendo</button>` : ""}
-      ${ui.openPl ? `<button class="opt danger" data-act="rm">Убрать из плейлиста</button>` : ""}`,
+    const m = t.want, j = agent.jobFor(agent.jobKey(m.title, m.artist));
+    return sheet(`<h3>${esc(m.title)}<div class="sub" style="font-weight:400">${esc(m.artist)}${j ? " · " + agent.STATUS[j.status] : ""}</div></h3>
+      <button class="opt" data-act="agent">${icon("spark")}${j && !["notfound", "error"].includes(j.status) ? "Открыть в AI Поиске" : "Поручить агенту"}</button>
+      <button class="opt" data-act="add">${icon("plus")}Добавить свой файл</button>
+      ${m.buy ? `<a class="opt" href="${esc(m.buy)}" target="_blank" rel="noopener">Купить в iTunes</a>` : ""}
+      ${ui.view === "playlist" ? `<button class="opt danger" data-act="rm">Убрать из плейлиста</button>` : ""}`,
     async (act) => {
+      if (act === "agent") { if (!j || ["notfound", "error"].includes(j.status)) agent.want(m); ui.openJob = agent.jobKey(m.title, m.artist); go("agent"); }
       if (act === "add") pickFiles();
-      if (act === "find") { ui.searchQ = t.artist + " " + t.title; $('#tabs [data-tab="search"]').click(); doSearch(); }
-      if (act === "rm") { const p = playlists.get(ui.openPl); p.items = p.items.filter((i) => !(i.m && i.m.title === t.title && i.m.artist === t.artist)); await savePlaylist(p); render(); }
+      if (act === "rm") { const p = playlists.get(ui.plId); p.items = p.items.filter((i) => !(i.m && i.m.title === m.title && i.m.artist === m.artist)); await savePlaylist(p); render(); }
     });
   }
   const inLib = tracks.get(t.id), fav = playlists.get("fav").items.some((i) => i.id === t.id);
-  const pls = [...playlists.values()].filter((p) => p.id !== "fav");
-  sheet(`<h3>${esc(t.title)}<div class="sub" style="font-weight:400">${esc(t.artist)}</div></h3>
+  sheet(`<h3>${esc(t.title)}<div class="sub" style="font-weight:400">${esc(t.artist)}${sizeOf(t) ? " · " + mb(sizeOf(t)) : ""}</div></h3>
     <button class="opt" data-act="next">${icon("next")}Играть следующим</button>
     <button class="opt" data-act="fav">${icon("heart")}${fav ? "Убрать из избранного" : "В избранное"}</button>
     <button class="opt" data-act="pl">${icon("list")}В плейлист…</button>
@@ -429,8 +658,8 @@ function trackMenu(t) {
     ${t.source === "jamendo" && t.download && !isDownloaded(inLib || t) ? `<button class="opt" data-act="dl">${icon("dl")}Скачать на телефон</button>` : ""}
     ${inLib && inLib.source === "jamendo" && isDownloaded(inLib) ? `<button class="opt" data-act="undl">Удалить загрузку (останется онлайн)</button>` : ""}
     ${inLib ? `<button class="opt" data-act="lrc">Добавить текст (.lrc)</button>` : ""}
-    ${t.page ? `<a class="opt" href="${esc(t.page)}" target="_blank" rel="noopener">Страница на Jamendo</a>` : ""}
-    ${ui.openPl ? `<button class="opt danger" data-act="rmpl">Убрать из плейлиста</button>` : ""}
+    ${t.page ? `<a class="opt" href="${esc(t.page)}" target="_blank" rel="noopener">Страница источника</a>` : ""}
+    ${ui.view === "playlist" ? `<button class="opt danger" data-act="rmpl">Убрать из плейлиста</button>` : ""}
     ${inLib ? `<button class="opt danger" data-act="rm">Удалить из медиатеки</button>` : ""}`,
   async (act) => {
     const ensure = async () => { if (!tracks.has(t.id)) await saveTrack({ ...t }); return tracks.get(t.id); };
@@ -440,18 +669,13 @@ function trackMenu(t) {
     if (act === "dl") queueDownload(await ensure());
     if (act === "undl") { await removeDownload(inLib); render(); toast("Загрузка удалена"); }
     if (act === "lrc") { lrcTarget = t.id; const fi = $("#fileIn"); fi.accept = ".lrc,text/plain"; fi.click(); setTimeout(() => (fi.accept = "audio/*,.mp3,.m4a,.flac,.ogg,.wav,.opus,.lrc"), 500); }
-    if (act === "rmpl") { const p = playlists.get(ui.openPl); p.items = p.items.filter((i) => i.id !== t.id); await savePlaylist(p); render(); }
+    if (act === "rmpl") { const p = playlists.get(ui.plId); p.items = p.items.filter((i) => i.id !== t.id); await savePlaylist(p); render(); }
     if (act === "rm") { await removeTrack(t.id); render(); toast("Удалено"); }
-    if (act === "pl") {
-      setTimeout(() => sheet(`<h3>Добавить в плейлист</h3>${pls.map((p) => `<button class="opt" data-act="${esc(p.id)}">${esc(p.name)}</button>`).join("")}<button class="opt" data-act="__new">${icon("plus")}Новый плейлист</button>`,
-        async (pid) => {
-          await ensure();
-          let p = playlists.get(pid);
-          if (pid === "__new") { const n = await ask("Новый плейлист", "", "Название"); if (!n) return; p = { id: "pl:" + uid(), name: n, items: [] }; }
-          if (p.items.some((i) => i.id === t.id)) return toast("Уже есть в плейлисте");
-          p.items.push({ id: t.id }); await savePlaylist(p); toast("Добавлено в «" + p.name + "»"); render();
-        }), 50);
-    }
+    if (act === "pl") setTimeout(() => pickPlaylist(async (pid) => {
+      await ensure(); const p = playlists.get(pid);
+      if (p.items.some((i) => i.id === t.id)) return toast("Уже есть в плейлисте");
+      p.items.push({ id: t.id }); await savePlaylist(p); toast("Добавлено в «" + p.name + "»"); render();
+    }), 50);
   });
 }
 
@@ -497,14 +721,14 @@ $("#csvIn").addEventListener("change", async (e) => {
       const m = await J.findMatch(en.title, en.artist);
       if (m) { if (!tracks.has(m.id)) await saveTrack(m, false); id = m.id; jm++; }
     }
-    if (id) { found++; items.push({ id }); } else items.push({ m: en });
+    if (id) { found++; items.push({ id }); } else { items.push({ m: en }); agent.want(en); }
   }
   const p = { id: "pl:" + uid(), name, items };
   await savePlaylist(p);
-  ui.tab = "playlists"; ui.openPl = p.id;
-  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === "playlists"));
-  render();
-  toast(`Готово: найдено ${found} из ${entries.length}${jm ? `, из них ${jm} на Jamendo` : ""}`, 5000);
+  ui.tab = "library"; ui.libFilter = "pl";
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === "library"));
+  open("playlist", { plId: p.id });
+  toast(`Найдено ${found} из ${entries.length}. Остальные ищет агент`, 5000);
 });
 
 /* ---------------- player UI ---------------- */
@@ -549,11 +773,12 @@ async function paintTrack() {
   $("#miniArtist").textContent = $("#fullArtist").textContent = t.artist;
   P.setCoverForMeta(full_t.coverUrl || ""); P.refreshMeta();
   paintFav(); paintQueue();
-  if (ui.tab !== "profile") render();
+  recent = [t.id, ...recent.filter((x) => x !== t.id)].slice(0, 60); db.put("kv", recent, "recent").catch(() => {});
+  if (ui.view !== "settings") render();
   const pal = await coverColors(c);
   const rgb = (p) => `rgb(${p.join(",")})`;
   if (pal) { embers.setPalette(pal); full.style.setProperty("--c1", rgb(pal[0])); full.style.setProperty("--c2", rgb(pal[1] || pal[0])); }
-  else { embers.setPalette([[255, 106, 43], [255, 179, 71]]); full.style.removeProperty("--c1"); full.style.removeProperty("--c2"); }
+  else { embers.setPalette(THEMES[currentTheme()].dots); full.style.removeProperty("--c1"); full.style.removeProperty("--c2"); }
   loadLyrics();
 }
 
@@ -606,7 +831,13 @@ function syncLyrics(time) {
 $("#lyrics").onclick = (e) => { const p = e.target.closest("[data-l]"); if (p) P.seek(lyr.lines[+p.dataset.l].t); };
 
 /* controls */
-$("#miniOpen").onclick = $("#miniCover").onclick = () => { full.classList.add("open"); full.setAttribute("aria-hidden", "false"); };
+function openFull() { full.classList.add("open"); full.setAttribute("aria-hidden", "false"); }
+$("#miniOpen").onclick = $("#miniCover").onclick = openFull;
+const volEl = $("#vol");
+try { const v = +localStorage.getItem("ember.vol"); if (v >= 0 && localStorage.getItem("ember.vol") != null) { P.el.volume = v / 100; volEl.value = v; } } catch {}
+volEl.oninput = () => { P.el.volume = volEl.value / 100; try { localStorage.setItem("ember.vol", volEl.value); } catch {} };
+// iOS ignores page volume (hardware buttons only), so hide the slider there
+if (isIOS) $("#volRow").hidden = true;
 $("#fullClose").onclick = () => { full.classList.remove("open"); full.setAttribute("aria-hidden", "true"); };
 let sy = null;
 full.addEventListener("touchstart", (e) => { sy = e.target.closest(".pane:not([data-pane=cover]),input") ? null : e.touches[0].clientY; }, { passive: true });
@@ -636,15 +867,34 @@ P.on((what) => {
   else if (what === "queue") paintQueue();
   else if (what === "error") toast("Не получилось воспроизвести трек");
 });
-onAccount(() => { paintBadge(); if (ui.tab === "profile") renderProfile(); });
+onAccount(() => { paintBadge(); if (ui.view === "settings") renderSettings(); });
 addEventListener("online", () => ui.tab === "search" && !ui.results.length && doSearch());
 
 /* ---------------- start ---------------- */
+// any cover that fails to load (offline, blocked host) falls back to the ember placeholder
+document.addEventListener("error", (e) => { const t = e.target; if (t.tagName === "IMG" && t.src !== PH) t.src = PH; }, true);
 (async () => {
+  embers.setPalette(applyTheme(currentTheme()).dots);
   paintPlay(); paintModes(); paintBadge();
   try { await loadAll(); } catch (e) { toast("Хранилище недоступно: " + e.message, 6000); }
   persist();
   render();
+  await agent.initAgent(async (job, track) => {
+    // file found by the agent: save it and put it in place of every placeholder waiting for this song
+    await saveTrack(track, false);
+    for (const p of playlists.values()) {
+      let hit = false;
+      p.items = p.items.map((it) => { if (it.m && key(it.m.title, it.m.artist) === job.id) { hit = true; return { id: track.id }; } return it; });
+      if (hit) await savePlaylist(p, false);
+    }
+    push();
+  });
+  let rt = 0;
+  agent.onJobs(() => {
+    paintAgentDot();
+    clearTimeout(rt);
+    rt = setTimeout(() => { if (ui.tab === "agent" && !ui.view || ui.view === "song" || ui.view === "playlist" || (ui.tab === "home" && !ui.view)) render(); }, 120);
+  });
   if (!isNative && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
   if (isNative) {
     try { const { StatusBar, Style } = await import("@capacitor/status-bar"); StatusBar.setStyle({ style: Style.Dark }); StatusBar.setBackgroundColor({ color: "#14100e" }); } catch {}

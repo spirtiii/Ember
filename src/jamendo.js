@@ -1,13 +1,12 @@
 // Jamendo: free, Creative Commons music with an open API (non-commercial use).
+import { getJSON } from "./net.js";
 const API = "https://api.jamendo.com/v3.0";
 
 export function hasKey() { return !!window.EMBER_CONFIG?.jamendoClientId; }
 
 async function call(path, params) {
   const q = new URLSearchParams({ client_id: window.EMBER_CONFIG.jamendoClientId, format: "json", ...params });
-  const r = await fetch(`${API}/${path}/?${q}`);
-  if (!r.ok) throw new Error("Jamendo " + r.status);
-  const j = await r.json();
+  const j = await getJSON(`${API}/${path}/?${q}`);
   if (j.headers?.status !== "success") throw new Error(j.headers?.error_message || "Jamendo error");
   return j.results || [];
 }
@@ -34,6 +33,14 @@ export async function search(text, opts = {}) {
   if (text) params.search = text; else params.order = "popularity_week";
   if (opts.tag) params.fuzzytags = opts.tag;
   return (await call("tracks", params)).map(toTrack);
+}
+
+// Candidates for the agent: by name + artist, and a looser text search.
+export async function searchExact(title, artist) {
+  const base = { limit: 10, audioformat: "mp32", imagesize: 300, include: "licenses" };
+  const a = await call("tracks", { ...base, name: title, artist_name: artist }).catch(() => []);
+  const b = a.length ? [] : await call("tracks", { ...base, search: artist + " " + title });
+  return [...a, ...b].map(toTrack);
 }
 
 // Best effort lookup for an imported playlist entry. Only accepts a close title + artist match.
