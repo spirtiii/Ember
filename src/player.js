@@ -16,6 +16,8 @@ export const state = {
   get track() { return this.queue[this.order[this.pos]] || null; }
 };
 
+let queueEndHook = null;
+export function setQueueEndHook(fn) { queueEndHook = fn; }
 export function on(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 const emit = (what) => listeners.forEach((f) => f(what));
 export const el = audio;
@@ -69,8 +71,15 @@ export async function next(manual = true) {
   if (!state.order.length) return;
   if (!manual && state.repeat === "one") { audio.currentTime = 0; return play(); }
   if (state.pos < state.order.length - 1) state.pos++;
-  else if (state.repeat !== "off" || manual) { if (state.repeat === "off" && !manual) return; state.pos = 0; }
-  else { pause(); return; }
+  else if (state.repeat === "all") state.pos = 0;
+  else {
+    // end of the queue: ask the taste agent for similar songs
+    const more = queueEndHook ? await queueEndHook(state.queue.map((t) => t.id)).catch(() => []) : [];
+    if (!more.length) { if (manual) { state.pos = 0; await load(true); } else pause(); return; }
+    for (const t of more) { state.queue.push(t); state.order.push(state.queue.length - 1); }
+    state.pos++;
+    emit("queue");
+  }
   await load(true);
 }
 

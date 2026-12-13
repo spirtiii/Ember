@@ -31,8 +31,14 @@ jobs:
       - uses: actions/configure-pages@v5
         with:
           enablement: true
+      - name: Player at / and /www/
+        run: |
+          mkdir -p _site/www
+          cp -r www/. _site/
+          cp -r www/. _site/www/
+          touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: www
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v4

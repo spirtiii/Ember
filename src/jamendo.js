@@ -24,12 +24,13 @@ export function toTrack(t) {
     stream: t.audio,
     download: t.audiodownload_allowed ? t.audiodownload : "",
     license: t.license_ccurl || "",
-    page: t.shareurl || ""
+    page: t.shareurl || "",
+    tags: [...(t.musicinfo?.tags?.genres || []), ...(t.musicinfo?.tags?.vartags || []).slice(0, 3)]
   };
 }
 
 export async function search(text, opts = {}) {
-  const params = { limit: opts.limit || 30, audioformat: "mp32", imagesize: 300, include: "licenses", order: "relevance" };
+  const params = { limit: opts.limit || 30, audioformat: "mp32", imagesize: 300, include: "licenses musicinfo", order: "relevance" };
   if (text) params.search = text; else params.order = "popularity_week";
   if (opts.tag) params.fuzzytags = opts.tag;
   return (await call("tracks", params)).map(toTrack);
@@ -37,7 +38,7 @@ export async function search(text, opts = {}) {
 
 // Candidates for the agent: by name + artist, and a looser text search.
 export async function searchExact(title, artist) {
-  const base = { limit: 10, audioformat: "mp32", imagesize: 300, include: "licenses" };
+  const base = { limit: 10, audioformat: "mp32", imagesize: 300, include: "licenses musicinfo" };
   const a = await call("tracks", { ...base, name: title, artist_name: artist }).catch(() => []);
   const b = a.length ? [] : await call("tracks", { ...base, search: artist + " " + title });
   return [...a, ...b].map(toTrack);
@@ -54,3 +55,8 @@ export const GENRES = [
   ["", "Популярное"], ["electronic", "Электроника"], ["hiphop", "Хип-хоп"], ["rock", "Рок"], ["pop", "Поп"],
   ["lounge", "Лаунж"], ["ambient", "Эмбиент"], ["jazz", "Джаз"], ["metal", "Метал"], ["classical", "Классика"]
 ];
+
+// Radio by taste: popular tracks for the given Jamendo tags (any of them).
+export async function byTags(tags, limit = 40) {
+  return (await call("tracks", { limit, audioformat: "mp32", imagesize: 300, include: "licenses musicinfo", fuzzytags: tags.join("+"), order: "popularity_month" })).map(toTrack);
+}

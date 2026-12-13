@@ -44,7 +44,7 @@ export function want(song) {
   if (j && j.status !== "error" && j.status !== "notfound") return j;
   if (!j) {
     j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0,
-      cover: song.cover || "", buy: song.buy || "", status: "waiting", steps: [], created: Date.now() };
+      cover: song.cover || "", buy: song.buy || "", genre: song.genre || "", status: "waiting", steps: [], created: Date.now() };
     jobs.unshift(j);
   }
   j.status = "waiting"; j.steps = []; j.error = ""; j.progress = 0;
@@ -204,6 +204,7 @@ async function process(j) {
       page: best.page || (best.item ? "https://archive.org/details/" + best.item : "")
     };
     if (!base.coverUrl && j.cover) base.coverUrl = j.cover;
+    if (j.genre) base.genre = j.genre;
     const track = { ...base, ...res, wantKey: j.id, size: res.audio?.size || res.size || best.size || 0 };
     await onDone?.(j, track);
     j.trackId = track.id; j.source = best.source; j.progress = 1;

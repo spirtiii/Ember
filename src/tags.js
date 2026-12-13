@@ -34,6 +34,7 @@ function parseID3(b) {
     if (id === "TIT2" || id === "TT2") t("title");
     else if (id === "TPE1" || id === "TP1") t("artist");
     else if (id === "TALB" || id === "TAL") t("album");
+    else if (id === "TCON" || id === "TCO") t("genre");
     else if ((id === "APIC" || id === "PIC") && !out.cover) {
       const enc = d[0];
       let p = 1, mime = "image/jpeg";
@@ -68,6 +69,7 @@ function parseMP4(b) {
           if (type === "©nam") out.title = txt();
           else if (type === "©ART") out.artist = txt();
           else if (type === "©alb") out.album = txt();
+          else if (type === "©gen") out.genre = txt();
           else if (type === "covr") out.cover = new Blob([payload.slice()], { type: flags === 14 ? "image/png" : "image/jpeg" });
         }
       }
@@ -103,7 +105,7 @@ export async function readTags(file) {
     }
   } catch { /* fall back to filename */ }
   const fn = fromFilename(file.name);
-  return { title: tags.title || fn.title, artist: tags.artist || fn.artist || "Неизвестный исполнитель", album: tags.album || "", cover: tags.cover || null };
+  return { title: tags.title || fn.title, artist: tags.artist || fn.artist || "Неизвестный исполнитель", album: tags.album || "", genre: (tags.genre || "").replace(/^\(\d+\)/, "").trim(), cover: tags.cover || null };
 }
 
 function findAtom(b, name) {
