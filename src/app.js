@@ -964,7 +964,11 @@ document.addEventListener("error", (e) => { const t = e.target; if (t.tagName ==
     clearTimeout(rt);
     rt = setTimeout(() => { if (ui.tab === "agent" && !ui.view || ui.view === "song" || ui.view === "playlist" || (ui.tab === "home" && !ui.view)) render(); }, 120);
   });
-  if (!isNative && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (!isNative && "serviceWorker" in navigator && location.protocol === "https:") {
+    // drop workers left by older versions of the site (different scope), then register ours
+    navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => { if (!location.href.startsWith(r.scope) || r.scope === new URL("../", location.href).href) r.unregister(); })).catch(() => {});
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
   if (isNative) {
     try { const { StatusBar, Style } = await import("@capacitor/status-bar"); StatusBar.setStyle({ style: Style.Dark }); StatusBar.setBackgroundColor({ color: "#14100e" }); } catch {}
     try { const { SplashScreen } = await import("@capacitor/splash-screen"); SplashScreen.hide(); } catch {}
