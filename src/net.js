@@ -74,7 +74,7 @@ export async function probe(url, { signal, timeout = 20000 } = {}) {
     let bytes = null;
     try { bytes = typeof r.data === "string" ? b64bytes(r.data) : new Uint8Array(r.data); } catch {}
     const kind = sniff(bytes);
-    return { ok: !!kind, status: r.status, size, kind };
+    return { ok: !!kind, status: r.status, size, kind, mime: hdr(r.headers, "content-type").split(";")[0] };
   }
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeout);
@@ -90,7 +90,7 @@ export async function probe(url, { signal, timeout = 20000 } = {}) {
     reader.cancel().catch(() => {}); ctl.abort();
     const head = new Uint8Array(got); let o = 0; for (const p of parts) { head.set(p, o); o += p.length; }
     const kind = sniff(head);
-    return { ok: !!kind, status: r.status, size, kind };
+    return { ok: !!kind, status: r.status, size, kind, mime: (r.headers.get("content-type") || "").split(";")[0] };
   } catch (e) {
     if (signal?.aborted) throw abortErr();
     throw new Error(e.name === "AbortError" ? "Сервер долго не отвечает" : e.message === "Failed to fetch" || e.message === "Load failed" ? "Браузер не может открыть этот файл (сервер не разрешает CORS)" : e.message);

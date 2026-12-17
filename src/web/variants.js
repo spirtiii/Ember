@@ -44,8 +44,10 @@ export function queryVariants(want, { wide = false, artist } = {}) {
   ];
   if (hasCyr(t) || hasCyr(a)) list.push([`${hasCyr(a) ? toLatin(a) : a} ${toLatin(t)}`, "транслитерация латиницей"]);
   else if (wide && hasLat(t) && /[а-яё]/i.test(navigator.language || "")) list.push([`${a} ${toCyr(t)}`, "кириллицей"]);
-  list.push([`${plain(a)} track ${hasCyr(t) ? toLatin(t) : t}`, "«track» + название"]);
-  if (wide) list.push([`${a} ${t} mp3 download`, "«mp3 download»"], [`${a} ${t} скачать`, "«скачать»"], [`${a} ${t} creative commons`, "свободная лицензия"]);
+  // forms that lead to pages with the audio file itself
+  list.push([`"${a}" "${t}" mp3`, "точная фраза + mp3"], [`${a} ${t} скачать`, "«скачать»"], [`${a} ${t} download`, "«download»"]);
+  list.push([`${plain(a)} track ${hasCyr(t) ? toLatin(t) : t}`, "«track» + название"], [`"${a}" "${t}" audio`, "точная фраза + audio"]);
+  if (wide) list.push([`${a} скачать`, "исполнитель + «скачать»"], [`${a} download`, "исполнитель + «download»"], [`${a} ${t} creative commons`, "свободная лицензия"], [`${a} ${t} free download`, "«free download»"]);
   const seen = new Set(), out = [];
   for (const [q, why] of list) { const k = q.toLowerCase().replace(/\s+/g, " ").trim(); if (q.trim() && !seen.has(k)) { seen.add(k); out.push({ q: q.replace(/\s+/g, " ").trim(), why }); } }
   return out;

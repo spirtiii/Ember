@@ -107,7 +107,7 @@ P.setResolver(async (t) => {
 });
 
 /* ---------------- sync hooks ---------------- */
-const META = ["id", "source", "origin", "jamendoId", "title", "artist", "album", "duration", "coverUrl", "stream", "online", "download", "license", "page", "addedAt", "genre", "tags", "wantKey", "format"];
+const META = ["id", "source", "origin", "jamendoId", "title", "artist", "album", "duration", "coverUrl", "stream", "online", "download", "license", "page", "addedAt", "genre", "tags", "wantKey", "format", "isrc"];
 initSync({
   collect: async () => ({
     playlists: [...playlists.values()].map(({ id, name, items, updatedAt, createdAt }) => ({ id, name, items, updatedAt, createdAt })),
@@ -368,11 +368,31 @@ function renderSong() {
         ${s.preview ? `<button class="btn ${owned ? "ghost" : ""}" data-act="preview">${icon(playingPrev ? "pause" : "play")}${playingPrev ? "Пауза" : "30 секунд"}</button>` : ""}
         <button class="btn ghost${fav ? " acc-ink" : ""}" data-act="songFav">${icon("heart")}${fav ? "В избранном" : "В избранное"}</button>
         <button class="btn ghost" data-act="songPl">${icon("list")}В плейлист</button>
-        ${canSearch && (!j || !agent.ACTIVE.includes(j.status)) ? `<button class="btn ghost" data-act="songAgent">${icon("spark")}Найти файл</button>` : ""}
-        ${canSearch ? `<button class="btn ghost" data-act="songLink">${icon("dl")}По ссылке</button>` : ""}
-      </div></div>
+      </div>
+      ${dlBlock(s, j, owned)}</div>
     ${j ? (j.status === "running" ? livePanel(j) : jobCard(j, true))
       : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист, и поиск файла запустится сам. Агент найдёт официальные страницы песни в каталогах, поищет её в интернете и открытых архивах, откроет найденные сайты, сверит исполнителя, название, длительность и ISRC и скачает файл, только если автор или лицензия это разрешают. Если песня есть только на стриминговых сервисах, он покажет «Только стриминг» и сохранит ссылки на них.</p></div>`}`;
+}
+
+/* the one "Скачать" button: real state of the search and download for this song */
+function dlText(j) {
+  if (j.status === "queued") return "В очереди…";
+  if (j.status === "offline") return "Ждёт интернет…";
+  if (j.stage === "store" && j.bytes) return `Скачивание ${Math.round((j.progress || 0) * 100)}% · ${mb(j.bytes)}${j.total ? " из " + mb(j.total) : ""}`;
+  const st = agent.STAGES.find((x) => x.id === j.stage);
+  return "Ищу файл · " + (st ? st.label.replace(/ · .*/, "") + " — " + st.ru.toLowerCase() : "запуск");
+}
+function dlBlock(s, j, owned) {
+  if (owned && isDownloaded(owned)) return `<div class="dl-state ok">${icon("dl")}Скачано: файл на устройстве${owned.format ? " · " + esc(owned.format) : ""}${owned.size ? " · " + mb(owned.size) : ""} · играет без интернета</div>`;
+  if (j && agent.ACTIVE.includes(j.status)) return `<button class="btn dl-btn busy" id="dlBtn" data-dljob="${esc(j.id)}" data-act="dlOpen">${esc(dlText(j))}</button>`;
+  const target = localStorage.getItem("ember.dlTarget") || "";
+  const opts = [["", "Медиатеку"], ...sortedPlaylists().map((p) => [p.id, p.id === "fav" ? "Избранное" : p.name])];
+  const failed = j && ["streaming", "notfound", "error", "linked", "cancelled"].includes(j.status);
+  const why = !failed ? "" : j.status === "streaming" ? "Скачать нельзя: " + (j.steps.at(-1)?.text || "") : j.status === "linked" ? "Скачать нельзя: автор разрешил только слушать онлайн. Ссылка сохранена в медиатеке" : j.steps.at(-1)?.text || "";
+  return `<button class="btn dl-btn" data-act="download">${icon("dl")}${failed ? "Скачать (искать снова)" : "Скачать"}</button>
+    <label class="dl-to">Сохранить в <select id="dlTo" aria-label="Куда сохранить">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === target ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+    ${why ? `<p class="dl-why ${j.status}">${esc(why)}</p>` : ""}
+    <button class="link-btn" data-act="songLink">Есть прямая ссылка на файл?</button>`;
 }
 
 /* library */
@@ -472,7 +492,7 @@ function renderPlaylist() {
 const clock = (ms) => { ms = Math.max(0, ms); const s = ms / 1000; return s < 60 ? s.toFixed(1) + " с" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
 const elapsed = (j) => (j.startedAt ? (j.finishedAt || Date.now()) - j.startedAt : 0);
 const ago = (t) => { const d = (Date.now() - t) / 1000; return d < 60 ? "только что" : d < 3600 ? Math.floor(d / 60) + " мин назад" : d < 86400 ? Math.floor(d / 3600) + " ч назад" : new Date(t).toLocaleDateString("ru", { day: "numeric", month: "short" }); };
-const TRIGGER = { fav: "из избранного", playlist: "из плейлиста", import: "из импорта", manual: "вручную", link: "по ссылке" };
+const TRIGGER = { download: "кнопкой «Скачать»", fav: "из избранного", playlist: "из плейлиста", import: "из импорта", manual: "вручную", link: "по ссылке" };
 function jobLine(j) {
   if (j.status === "running") {
     const st = agent.STAGES.find((x) => x.id === j.stage);
@@ -647,6 +667,11 @@ function webPanel() {
       ${f.page ? `<a href="${esc(f.page)}" target="_blank" rel="noopener noreferrer">${esc(f.page.replace(/^https?:\/\/(www\.)?/, "").slice(0, 80))}</a>` : ""}</div>
       <em>${f.m}%${f.match ? " ✓" : ""}</em></li>`).join("")}</ul>`
       : `<p class="pad sub">${running ? "Пока не найдено" : "Аудиофайлов не найдено"}</p>`}
+    ${(W.checks || []).length ? `<div class="sec"><h2>Проверка файлов перед загрузкой · ${W.checks.length}</h2></div>
+    <ul class="web-list">${W.checks.map((k) => `<li class="${k.ok ? "ok" : "bad"}"><i></i><div><b>${esc(k.src)}</b>
+      <a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 80))}</a>
+      <span>${esc([k.status && "HTTP " + k.status, k.mime && "MIME " + k.mime, k.kind && "формат " + k.kind.toUpperCase(), k.size ? "размер " + mb(k.size) : "", k.dur ? "длительность " + fmt(k.dur) : ""].filter(Boolean).join(" · "))}</span>
+      <span class="why">${esc(k.why || "")}</span></div><em>${k.ok ? "годится" : "не годится"}</em></li>`).join("")}</ul>` : ""}
     ${cat}
     <p class="pad sub">Показаны только реальные запросы этого поиска. Агент соблюдает robots.txt каждого сайта, делает паузу не меньше 1,5 с между запросами к одному сайту (или дольше, если сайт просит Crawl-delay), открывает не больше трёх страниц одновременно и не открывает одну и ту же страницу повторно в течение суток (кэш).</p>
   </div>`;
@@ -663,6 +688,8 @@ function paintLive(j) {
   set("source", j.source || "—"); set("time", clock(elapsed(j))); set("size", j.size ? mb(j.size) : "—");
   const bar = box.querySelector('[data-live="bar"]'); if (bar) bar.style.width = Math.round((j.progress || 0) * 100) + "%";
   set("bytes", bytesLine(j));
+  const b = document.getElementById("dlBtn");
+  if (b && b.dataset.dljob === j.id) { const t = dlText(j); if (b.textContent !== t) b.textContent = t; }
   return true;
 }
 
@@ -711,7 +738,7 @@ async function renderSettings() {
     <div class="panel"><b>Откуда музыка</b>
       <p>Поиск, обложки и эталонная длительность берутся из каталога iTunes (запасной источник — MusicBrainz). Веб-агент ищет песню по открытому интернету (поисковые системы и открытые музыкальные архивы), сам открывает найденные сайты и скачивает только то, что разрешил автор или свободная лицензия (Creative Commons, общественное достояние). Если скачать нельзя, сохраняется ссылка для прослушивания. Файлы хранятся ${isNative ? "в памяти телефона" : "в хранилище браузера (IndexedDB)"}. Тексты песен приходят из LRCLIB. Рекламы нет.</p>
       ${!isNative && isIOS ? `<p>На iPhone: «Поделиться» → «На экран Домой», и Ember будет запускаться как приложение.</p>` : ""}</div>
-    <p class="pad sub" style="text-align:center">Ember 3.2</p>`;
+    <p class="pad sub" style="text-align:center">Ember 3.3</p>`;
   $("#autoplay").onchange = (e) => taste.setAutoplay(e.target.checked);
   for (const el of view.querySelectorAll("[id^='ws-']")) el.onchange = () => {
     const k = el.id.slice(3);
@@ -761,7 +788,7 @@ async function addSong(s, playlistId) {
   const p = playlists.get(playlistId);
   const has = p.items.some((i) => (owned && i.id === owned.id) || (i.m && agent.jobKey(i.m.title, i.m.artist) === k));
   if (has) return toast("Уже есть в «" + p.name + "»");
-  const item = owned ? { id: owned.id } : { m: { title: s.title, artist: s.artist, album: s.album, duration: s.duration, cover: s.cover, buy: s.buy, genre: s.genre } };
+  const item = owned ? { id: owned.id } : { m: { title: s.title, artist: s.artist, album: s.album, duration: s.duration, cover: s.cover, buy: s.buy, genre: s.genre, isrc: s.isrc, deezer: s.deezer } };
   if (playlistId === "fav") p.items.unshift(item); else p.items.push(item);
   await savePlaylist(p);
   if (!owned || !isDownloaded(owned)) {
@@ -858,6 +885,23 @@ const actions = {
   clearHist: () => { agent.clearHistory(); toast("История очищена"); },
   retryFailed: () => { agent.retryFailed(); toast("Повторяю поиск"); },
   songAgent: async () => { await agent.want(ui.song, { trigger: "manual" }); render(); },
+  download: async () => {
+    const s = ui.song, pid = $("#dlTo")?.value || "";
+    localStorage.setItem("ember.dlTarget", pid);
+    if (pid) {
+      // the song goes into the chosen playlist now; the downloaded file replaces this entry when it is saved
+      const k = agent.jobKey(s.title, s.artist), p = playlists.get(pid);
+      const owned = [...tracks.values()].find((t) => agent.jobKey(t.title, t.artist) === k);
+      if (p && !p.items.some((i) => (owned && i.id === owned.id) || (i.m && agent.jobKey(i.m.title, i.m.artist) === k))) {
+        const item = owned ? { id: owned.id } : { m: { title: s.title, artist: s.artist, album: s.album, duration: s.duration, cover: s.cover, buy: s.buy, genre: s.genre, isrc: s.isrc, deezer: s.deezer } };
+        if (pid === "fav") p.items.unshift(item); else p.items.push(item);
+        await savePlaylist(p);
+      }
+    }
+    await agent.want(s, { trigger: "download" });
+    render();
+  },
+  dlOpen: () => { $(".live")?.scrollIntoView({ behavior: "smooth", block: "start" }); },
   shuffleAll: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
   newPl: async () => { const n = await ask("Новый плейлист", "", "Название"); if (n) { const p = { id: "pl:" + uid(), name: n, items: [] }; await savePlaylist(p); open("playlist", { plId: p.id }); } },
   csv: () => $("#csvIn").click(),
@@ -1257,7 +1301,8 @@ document.addEventListener("error", (e) => { const t = e.target; if (t.tagName ==
   setInterval(() => { const c = agent.current(); if (c && !document.hidden) paintLive(c); }, 250);
   if (!isNative && "serviceWorker" in navigator && location.protocol === "https:") {
     // drop workers left by older versions of the site (different scope), then register ours
-    navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => { if (!location.href.startsWith(r.scope) || r.scope === new URL("../", location.href).href) r.unregister(); })).catch(() => {});
+    const own = new URL("./", location.href).href;
+    navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => { if (r.scope !== own && (!location.href.startsWith(r.scope) || r.scope === new URL("../", location.href).href)) r.unregister(); })).catch(() => {});
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
   if (isNative) {

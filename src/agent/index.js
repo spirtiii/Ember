@@ -101,7 +101,7 @@ export async function want(song, { trigger = "manual" } = {}) {
   let j = jobFor(id);
   if (j && ACTIVE.includes(j.status)) return j;
   const existing = await hooks.findExisting?.({ ...song, id });
-  if (j && j.status === "linked" && trigger !== "manual") return j;
+  if (j && j.status === "linked" && !["manual", "download"].includes(trigger)) return j;
   if (!j) {
     j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: coverUrlOf(song),
       buy: song.buy || "", genre: song.genre || "", isrc: song.isrc || "", deezer: song.deezer || "", created: Date.now(), attempts: 0, steps: [] };
@@ -115,7 +115,7 @@ export async function want(song, { trigger = "manual" } = {}) {
     save(); emit(j); return j;
   }
   enqueue(j, { fav: "Добавлено в избранное, поиск запущен автоматически", playlist: "Добавлено в плейлист, поиск запущен автоматически",
-    import: "Из импортированного плейлиста", manual: "Поиск запущен вручную" }[trigger] || "Добавлено в очередь");
+    import: "Из импортированного плейлиста", manual: "Поиск запущен вручную", download: "Нажата кнопка «Скачать»" }[trigger] || "Добавлено в очередь");
   return j;
 }
 function enqueue(j, why) {
@@ -234,7 +234,7 @@ async function process(j) {
 
     const S = webSettings();
     const variants = queryVariants(j, { wide: S.wide, artist: primaryArtist(j.artist) });
-    const W = j.web = { mode: transport(), original: `${j.artist} ${j.title}`, queries: variants.map((v) => v.q), qwhy: variants.map((v) => v.why), engines: [], pages: [], files: [], stop: "", refusals: {},
+    const W = j.web = { mode: transport(), original: `${j.artist} ${j.title}`, queries: variants.map((v) => v.q), qwhy: variants.map((v) => v.why), engines: [], pages: [], files: [], checks: [], stop: "", refusals: {},
       counts: { results: 0, queued: 0, checked: 0, skipped: 0, files: 0, allowed: 0, matched: 0, cached: 0 }, t0: Date.now() };
     step(j, MODE[W.mode], W.mode === "direct" ? "warn" : "muted");
 
@@ -269,7 +269,9 @@ async function process(j) {
       if (c.download) W.counts.allowed++;
       if (m.ok) W.counts.matched++;
       if (m.ok && c.download) good++;
-      if (!c.download) W.refusals[c.why] = (W.refusals[c.why] || 0) + 1;
+      const no = !m.ok ? (m.version !== "original" && m.titleOk && m.artistOk ? `другая версия (${VERSION_RU[m.version]})` : !m.artistOk ? "не та песня: другой исполнитель" : !m.titleOk ? "не та песня: другое название" : "не совпадает длительность")
+        : !c.download ? c.why : "";
+      if (no) W.refusals[no] = (W.refusals[no] || 0) + 1;
       W.files.push({ url: c.download || c.stream || c.url || "", page: c.page || "", src: c.source, title: c.title, artist: c.artist, dur: c.duration || 0,
         fmt: c.format || "", lic: c.licence || "", ver: m.version, isrc: m.isrc, ok: !!c.download, listen: !c.download && !!c.stream, why: c.why, m: Math.round(m.total * 100), match: m.ok, from: pg?.host || "" });
       if (W.files.length > 80) W.files.splice(0, W.files.length - 80);
@@ -292,7 +294,7 @@ async function process(j) {
       if (why) { rec.st = "skip"; rec.why = why; return; }
       emit(j);
       const t0 = Date.now(), errs = [];
-      for (const q of e.once ? [W.queries[0]] : W.queries.slice(0, S.wide ? 9 : 4)) {
+      for (const q of e.once ? [W.queries[0]] : W.queries.slice(0, S.wide ? 14 : 7)) {
         if (signal.aborted) throw abortErr();
         try {
           const r = await withTimeout(runEngine(e, q, j, signal), 30000, e.name);
@@ -429,51 +431,82 @@ async function process(j) {
     const seen = new Set();
     for (const { c } of matched.slice(0, 8)) { const k = c.source + c.why; if (seen.has(k)) continue; seen.add(k); step(j, `${c.source}: ${c.why}`, c.download ? "good" : "muted"); }
     for (const { c } of matched) if (c.generic && !c.download && c.page) addLink(hostOf(c.page), c.page);
-    let choice = null;
-    for (const x of matched.filter((y) => y.c.download).slice(0, 4)) {
-      j.source = x.c.source; step(j, `${x.c.source}: проверяю, что файл на месте…`, "info"); emit(j);
+    // check each allowed file: does it answer, is it really audio (magic bytes, not an HTML page), MIME, size
+    const ready = [];
+    for (const x of matched.filter((y) => y.c.download).slice(0, 6)) {
+      if (ready.length >= 3) break;
+      j.source = x.c.source; step(j, `${x.c.source}: проверяю файл…`, "info"); emit(j);
+      const chk = { url: x.c.download, src: x.c.source, ok: false, why: "" };
+      W.checks.push(chk);
       try {
         const p = await probe(x.c.generic ? viaProxy(x.c.download) : x.c.download, { signal });
-        if (p.ok) { choice = { ...x, probe: p }; step(j, `Файл доступен: ${p.kind.toUpperCase()}${p.size ? ", " + mb(p.size) : ""}`, "good"); break; }
-        step(j, `Файл недоступен: ${p.status >= 400 ? "сервер ответил " + p.status : "сервер отдал не аудиофайл"}`, "warn");
+        Object.assign(chk, { status: p.status, mime: p.mime || "", size: p.size || 0, kind: p.kind || "" });
+        if (p.ok) {
+          chk.ok = true; chk.why = `аудио ${p.kind.toUpperCase()} (по первым байтам файла)`;
+          ready.push({ ...x, probe: p });
+          step(j, `Файл доступен: ${p.kind.toUpperCase()}${p.mime ? " · " + p.mime : ""}${p.size ? " · " + mb(p.size) : ""}`, "good");
+        } else {
+          chk.why = p.status >= 400 ? "сервер ответил " + p.status : `это не аудио (сервер отдал ${p.mime || "неизвестный тип"})`;
+          step(j, `Файл не подходит: ${chk.why}`, "warn");
+        }
       } catch (e) {
         if (signal.aborted) throw abortErr();
-        step(j, `${x.c.source}: ${e.message}${W.mode === "direct" && x.c.generic ? " (браузер не может скачать файл с этого сайта без прокси)" : ""}`, "warn");
+        chk.why = e.message + (W.mode === "direct" && x.c.generic ? " (без прокси браузер не может скачать с этого сайта)" : "");
+        step(j, `${x.c.source}: ${chk.why}`, "warn");
       }
+      emit(j);
     }
     j.source = "";
-    if (!choice) {
+    if (!ready.length) {
       const st = matched.find((x) => x.c.stream);
       if (st) return await saveLink(j, st, signal);
-      return noFile(j, `песня найдена (${matched[0].c.source}), но ${matched[0].c.why}`);
+      return noFile(j, matched.some((x) => x.c.download) ? "разрешённые файлы не прошли проверку (см. диагностику)" : `песня найдена (${matched[0].c.source}), но ${matched[0].c.why}`);
     }
-    const c = choice.c;
-    Object.assign(j, { origin: c.source, format: (choice.probe.kind || c.kind).toUpperCase(), size: choice.probe.size || c.size || 0, licence: c.licence, page: c.page });
-    step(j, `Выбран файл: ${c.source} · ${j.format}${j.size ? " · " + mb(j.size) : ""} · совпадение ${pct(choice.m.total)} · ${c.why}`, "good");
 
-    /* LEVEL 6 — download, verify, store */
+    /* LEVEL 6 — download, verify (plays, right length), store; if a file fails, the next one is tried */
     stage(j, "store", signal);
-    j.source = c.source;
-    const t0 = Date.now();
-    let last = 0;
-    const res = await downloadAudio(c.generic ? viaProxy(c.download) : c.download, fileName(j, choice.probe.kind || c.kind), {
-      signal, kind: choice.probe.kind || c.kind,
-      onProgress: (got, total) => {
-        j.bytes = got; j.total = total || j.size || 0; j.progress = j.total ? Math.min(1, got / j.total) : 0;
-        if (Date.now() - last > 200) { last = Date.now(); emit(j); }
+    let c = null, choice = null, res = null, dur = 0;
+    for (const x of ready) {
+      choice = x; c = x.c;
+      Object.assign(j, { origin: c.source, format: (x.probe.kind || c.kind).toUpperCase(), size: x.probe.size || c.size || 0, licence: c.licence, page: c.page, bytes: 0, total: 0, progress: 0 });
+      step(j, `Скачиваю: ${c.source} · ${j.format}${j.size ? " · " + mb(j.size) : ""} · совпадение ${pct(x.m.total)} · ${c.why}`, "good");
+      j.source = c.source; emit(j);
+      const t0 = Date.now();
+      let last = 0;
+      try {
+        res = await downloadAudio(c.generic ? viaProxy(c.download) : c.download, fileName(j, x.probe.kind || c.kind), {
+          signal, kind: x.probe.kind || c.kind,
+          onProgress: (got, total) => {
+            j.bytes = got; j.total = total || j.size || 0; j.progress = j.total ? Math.min(1, got / j.total) : 0;
+            if (Date.now() - last > 200) { last = Date.now(); emit(j); }
+          }
+        });
+      } catch (e) {
+        if (signal.aborted) throw abortErr();
+        step(j, `Загрузка не удалась: ${e.message}`, "warn"); res = null; continue;
       }
-    });
-    j.size = res.size; j.bytes = j.total = res.size; j.progress = 1;
-    step(j, `Скачано ${mb(res.size)} за ${((Date.now() - t0) / 1000).toFixed(1)} с`, "good");
-    const dur = await audioDuration(res.audio || await fileUrl(res.file));
-    if (!dur) { if (res.file) await deleteFile(res.file); throw new Error("скачанный файл не воспроизводится на этом устройстве"); }
-    step(j, `Файл проверен: воспроизводится, длительность ${fmt(dur)}`, "good");
+      j.size = res.size; j.bytes = j.total = res.size; j.progress = 1;
+      step(j, `Скачано ${mb(res.size)} за ${((Date.now() - t0) / 1000).toFixed(1)} с`, "good");
+      dur = await audioDuration(res.audio || await fileUrl(res.file));
+      const chk = W.checks.find((k) => k.url === c.download);
+      if (chk) chk.dur = dur;
+      if (!dur) { if (res.file) await deleteFile(res.file); step(j, "Файл не воспроизводится на этом устройстве: удалён", "warn"); res = null; continue; }
+      if (j.duration && Math.abs(dur - j.duration) > Math.max(15, j.duration * 0.1)) {
+        if (res.file) await deleteFile(res.file);
+        step(j, `Длительность файла ${fmt(dur)} не совпадает с песней (${fmt(j.duration)}): это другая запись, файл удалён`, "warn");
+        if (chk) { chk.ok = false; chk.why = `длительность ${fmt(dur)} вместо ${fmt(j.duration)}`; }
+        res = null; continue;
+      }
+      break;
+    }
+    if (!res) return noFile(j, "ни один из найденных файлов не прошёл проверку после загрузки");
+    step(j, `Файл проверен: воспроизводится, длительность ${fmt(dur)}${j.duration ? " (как у песни)" : ""}`, "good");
     const coverUrl = j.cover || c.cover || "";
     const cover = await getImage(coverUrl);
     if (cover) step(j, "Обложка сохранена на устройство", "good");
     const track = {
       id: j.trackId || "ag:" + j.id, source: "agent", origin: c.source, title: j.title, artist: j.artist, album: j.album || c.album || "",
-      duration: dur, coverUrl, size: res.size, format: j.format, license: c.licence, page: c.page, stream: c.generic ? "" : c.stream || "", genre: j.genre || "",
+      duration: dur, coverUrl, size: res.size, format: j.format, isrc: j.isrc || "", license: c.licence, page: c.page, stream: c.generic ? "" : c.stream || "", genre: j.genre || "",
       wantKey: j.id, foundAs: `${c.artist ? c.artist + " — " : ""}${c.title}`, ...(res.audio ? { audio: res.audio } : { file: res.file }), ...(cover ? { cover } : {})
     };
     await hooks.save(j, track);
@@ -541,6 +574,11 @@ async function fromLinkRun(j, signal) {
   j.size = res.size; j.progress = 1;
   const dur = await audioDuration(res.audio || await fileUrl(res.file));
   if (!dur) { if (res.file) await deleteFile(res.file); return finish(j, "error", "Файл не воспроизводится на этом устройстве"); }
+  if (j.duration && Math.abs(dur - j.duration) > Math.max(15, j.duration * 0.1)) {
+    if (res.file) await deleteFile(res.file);
+    return finish(j, "error", `Файл по ссылке длится ${fmt(dur)}, а песня — ${fmt(j.duration)}: это другая запись, под этим названием не сохраняю`);
+  }
+  step(j, `Файл проверен: воспроизводится, длительность ${fmt(dur)}`, "good");
   const cover = await getImage(j.cover);
   const track = { id: j.trackId || "ag:" + j.id, source: "agent", origin: "ссылка", title: j.title, artist: j.artist, album: j.album || "", duration: dur,
     coverUrl: j.cover || "", size: res.size, format: j.format, page: url, wantKey: j.id, ...(res.audio ? { audio: res.audio } : { file: res.file }), ...(cover ? { cover } : {}) };
