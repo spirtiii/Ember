@@ -47,6 +47,8 @@ export const allJobs = () => jobs;
 export const history = () => hist;
 export const jobFor = (id) => jobs.find((j) => j.id === id);
 export const current = () => cur?.job || null;
+// A library track keeps its cover as a Blob; jobs only keep picture URLs.
+const coverUrlOf = (song) => (typeof song.cover === "string" ? song.cover : "") || (typeof song.coverUrl === "string" ? song.coverUrl : "");
 
 /* ---------- start ---------- */
 // hooks: findExisting(job) -> track with a file on this device | null; save(job, track) -> stores the track
@@ -58,6 +60,7 @@ export async function initAgent(h) {
   for (const j of jobs) {
     if (old[j.status]) j.status = old[j.status];
     j.steps ||= [];
+    if (typeof j.cover !== "string") j.cover = "";
     if (j.status === "running") { j.status = "queued"; step(j, "Приложение было закрыто во время поиска, начинаю заново", "warn"); }
     if (j.status === "queued") j.queuedAt ||= j.created || Date.now();
   }
@@ -86,7 +89,7 @@ export async function want(song, { trigger = "manual" } = {}) {
   const existing = await hooks.findExisting?.({ id, ...song });
   if (j && j.status === "linked" && trigger !== "manual") return j;
   if (!j) {
-    j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: song.cover || "",
+    j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: coverUrlOf(song),
       buy: song.buy || "", genre: song.genre || "", created: Date.now(), attempts: 0, steps: [] };
     jobs.unshift(j);
   }
@@ -320,7 +323,7 @@ export function fromLink(song, url) {
   const id = jobKey(song.title, song.artist);
   let j = jobFor(id);
   if (j && cur?.job === j) return j;
-  if (!j) { j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: song.cover || "", buy: song.buy || "", created: Date.now(), steps: [] }; jobs.unshift(j); }
+  if (!j) { j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: coverUrlOf(song), buy: song.buy || "", created: Date.now(), steps: [] }; jobs.unshift(j); }
   j.linkUrl = url; j.trigger = "link";
   enqueue(j, "Загрузка по ссылке: " + url.replace(/^https?:\/\//, "").slice(0, 70));
   return j;

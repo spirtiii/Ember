@@ -28,10 +28,12 @@ function toast(msg, ms = 2600) {
   clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), ms);
 }
 
+let sheetGen = 0;
 function sheet(html, onClick) {
-  const s = $("#sheet"), b = $("#sheetBack");
+  const s = $("#sheet"), b = $("#sheetBack"), gen = ++sheetGen;
   s.innerHTML = html; s.hidden = b.hidden = false;
-  const close = () => { s.hidden = b.hidden = true; s.onclick = null; };
+  // closes this sheet only: a handler may already have opened the next one (e.g. "new playlist" -> name prompt)
+  const close = () => { if (gen !== sheetGen) return; s.hidden = b.hidden = true; s.onclick = null; };
   b.onclick = close;
   // only an explicit `true` keeps the sheet open (async handlers return a Promise, which must not)
   s.onclick = (e) => { const o = e.target.closest("[data-act]"); if (o) { const keep = onClick?.(o.dataset.act, o, close); if (keep !== true) close(); } };

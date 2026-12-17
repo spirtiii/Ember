@@ -99,7 +99,7 @@ export async function probe(url, { signal, timeout = 20000 } = {}) {
 
 // Picture as a Blob (for covers kept on the device).
 export async function getImage(url) {
-  if (!url || url.startsWith("data:") || url.startsWith("blob:")) return null;
+  if (typeof url !== "string" || !url || url.startsWith("data:") || url.startsWith("blob:")) return null;
   try {
     if (isNative) {
       const r = await CapacitorHttp.get({ url, responseType: "blob", connectTimeout: 15000, readTimeout: 15000 });
