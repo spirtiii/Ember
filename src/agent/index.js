@@ -86,7 +86,7 @@ export async function want(song, { trigger = "manual" } = {}) {
   const id = jobKey(song.title, song.artist);
   let j = jobFor(id);
   if (j && ACTIVE.includes(j.status)) return j;
-  const existing = await hooks.findExisting?.({ id, ...song });
+  const existing = await hooks.findExisting?.({ ...song, id });
   if (j && j.status === "linked" && trigger !== "manual") return j;
   if (!j) {
     j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: coverUrlOf(song),
@@ -105,7 +105,7 @@ export async function want(song, { trigger = "manual" } = {}) {
   return j;
 }
 function enqueue(j, why) {
-  Object.assign(j, { status: navigator.onLine ? "queued" : "offline", stage: null, queuedAt: Date.now(), steps: [], progress: 0, bytes: 0, total: 0, source: "" });
+  Object.assign(j, { status: navigator.onLine ? "queued" : "offline", stage: null, queuedAt: Date.now(), startedAt: 0, finishedAt: 0, steps: [], progress: 0, bytes: 0, total: 0, source: "" });
   step(j, why, "info");
   if (!navigator.onLine) step(j, "Нет интернета: поиск начнётся, когда сеть появится", "warn");
   save(); emit(j); run();
