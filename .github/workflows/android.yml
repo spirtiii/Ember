@@ -52,7 +52,7 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />#' $M
           V=$((100 + ${{ github.run_number }}))
-          sed -i "s/versionCode 1$/versionCode $V/; s/versionName \"1.0\"/versionName \"3.0.${{ github.run_number }}\"/" android/app/build.gradle
+          sed -i "s/versionCode 1$/versionCode $V/; s/versionName \"1.0\"/versionName \"3.1.${{ github.run_number }}\"/" android/app/build.gradle
           # code shrinking (R8) breaks on the Google sign-in SDK; the app is small anyway
           sed -i 's/minifyEnabled true/minifyEnabled false/; s/shrinkResources true/shrinkResources false/' android/app/build.gradle
           printf '\n-dontwarn **\n-ignorewarnings\n' >> android/app/proguard-rules.pro
@@ -91,8 +91,8 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.${{ github.run_number }}
-          name: Ember 3.0.${{ github.run_number }}
+          tag_name: v3.1.${{ github.run_number }}
+          name: Ember 3.1.${{ github.run_number }}
           make_latest: true
           files: out/Ember.apk
           body: |

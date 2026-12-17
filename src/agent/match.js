@@ -43,7 +43,8 @@ export function score(want, c) {
     dDiff = Math.abs(want.duration - c.duration);
     dur = dDiff <= 3 ? 1 : dDiff <= Math.max(6, want.duration * 0.03) ? 0.8 : dDiff <= 15 ? 0.4 : 0;
   }
+  const album = want.album && c.album ? sim(want.album, c.album) : null;   // reported, not required: singles and compilations differ
   const total = title * 0.45 + artist * 0.35 + (dur == null ? 0.1 : dur * 0.2);
   const titleOk = title >= 0.8, artistOk = artist >= 0.75, durOk = dur == null || dur >= 0.4;
-  return { title, artist, dur, dDiff, variant, titleOk, artistOk, durOk, ok: titleOk && artistOk && durOk, total };
+  return { title, artist, album, dur, dDiff, variant, titleOk, artistOk, durOk, ok: titleOk && artistOk && durOk, total };
 }
