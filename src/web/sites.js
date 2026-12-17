@@ -2,6 +2,7 @@
 //  - canonical(): one key per page, so the same URL is never opened twice
 //  - classify(): site plugin (site with an open API), skip (DRM / video / login wall), or an ordinary page
 //  - permit(): LEVEL 5 rule for files found on ordinary pages
+import { isAudioUrl } from "./analyze.js";
 import { jamendoApi, audiusApi, archiveApi, commonsApi, ccmixterApi } from "./apis.js";
 
 const DROP = /^(utm_\w+|fbclid|gclid|yclid|mc_cid|mc_eid|ref|ref_src|si|feature)$/i;
@@ -35,7 +36,7 @@ const WHY_LISTEN = {
   Bandcamp: "Bandcamp продаёт музыку и выдаёт файлы только после покупки или по решению артиста на сайте: оставляю ссылку",
   SoundCloud: "SoundCloud отдаёт звук только своим плеером: оставляю ссылку для прослушивания",
   YouTube: "видео-хостинг: звук из видео не извлекаю, оставляю ссылку", "YouTube Music": "стриминг с защитой: оставляю ссылку для прослушивания",
-  "Last.fm": "страница о песне без файлов: оставляю ссылку", Genius: "сайт с текстами песен: оставляю ссылку", Shazam: "страница о песне без файлов: оставляю ссылку"
+  "Last.fm": "страница о песне без файлов: оставляю ссылку", VK: "VK: музыка доступна только в плеере VK после входа, файл не скачиваю — оставляю ссылку", Genius: "сайт с текстами песен: оставляю ссылку", Shazam: "страница о песне без файлов: оставляю ссылку"
 };
 const SKIP = [
   [/(^|\.)(vimeo\.com|tiktok\.com|rutube\.ru|dailymotion\.com|twitch\.tv)$/, "видео-хостинг: звук из видео не извлекаю"],
@@ -54,7 +55,7 @@ const PLUGINS = [
   { re: /^https?:\/\/(www\.)?ccmixter\.org\/files\/[^/]+\/(\d+)/i, name: "ccMixter API", ok: () => ccmixterApi.ok(), why: ccmixterApi.why, run: (m, s) => ccmixterApi.byId(m[2], s) }
 ];
 
-export function classify(url) {
+export function classify(url, want) {
   const h = hostOf(url);
   if (!h) return { skip: "адрес не веб-страница" };
   for (const p of PLUGINS) {
@@ -65,7 +66,7 @@ export function classify(url) {
   for (const [re, name] of LISTEN) if (re.test(h)) return { skip: WHY_LISTEN[name] || name + ": музыка под защитой (DRM), файл не скачиваю — оставляю ссылку для прослушивания", listen: name };
   for (const [re, why] of SKIP) if (re.test(h)) return { skip: why };
   if (/\.(pdf|zip|rar|7z|exe|apk|dmg|torrent|jpg|jpeg|png|gif|webp|mp4|mkv|avi)(\?|$)/i.test(url)) return { skip: "это не страница и не аудиофайл" };
-  if (/\.(mp3|ogg|oga|opus|flac|wav|m4a|aac)(\?|#|$)/i.test(url)) return { file: true };
+  if (isAudioUrl(url, want)) return { file: true };
   return {};
 }
 

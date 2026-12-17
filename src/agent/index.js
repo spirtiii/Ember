@@ -11,9 +11,10 @@ import { db } from "../db.js";
 import { downloadAudio, audioDuration, fileUrl, deleteFile, isNative } from "../platform.js";
 import { probe, getImage } from "../net.js";
 import { listenLinks } from "./sources.js";
-import { lookup } from "./metadata.js";
-import { norm, jobKey, score, primaryArtist } from "./match.js";
-import { ENGINES, buildQueries, runEngine } from "../web/engines.js";
+import { lookup, serviceName } from "./metadata.js";
+import { norm, jobKey, score, primaryArtist, VERSION_RU } from "./match.js";
+import { ENGINES, runEngine } from "../web/engines.js";
+import { queryVariants } from "../web/variants.js";
 import { canonical, classify, permit, priority, hostOf } from "../web/sites.js";
 import { analyzeHtml } from "../web/analyze.js";
 import { kindOf } from "../web/apis.js";
@@ -35,7 +36,7 @@ export const STAGES = [
 // Jobs saved by older versions used other stage names.
 const OLD_STAGE = { catalogs: "init", sources: "discover", perms: "avail", select: "avail", download: "store", save: "store" };
 export const STATUS = {
-  queued: "В очереди", offline: "Ждёт сеть", running: "Ищет", completed: "Скачано", linked: "Только онлайн",
+  queued: "В очереди", offline: "Ждёт сеть", running: "Ищет", completed: "Скачано", linked: "Только онлайн", streaming: "Только стриминг",
   notfound: "Не найдено", error: "Ошибка", cancelled: "Отменено"
 };
 export const ACTIVE = ["queued", "offline", "running"];
@@ -103,7 +104,7 @@ export async function want(song, { trigger = "manual" } = {}) {
   if (j && j.status === "linked" && trigger !== "manual") return j;
   if (!j) {
     j = { id, title: song.title, artist: song.artist, album: song.album || "", duration: song.duration || 0, cover: coverUrlOf(song),
-      buy: song.buy || "", genre: song.genre || "", created: Date.now(), attempts: 0, steps: [] };
+      buy: song.buy || "", genre: song.genre || "", isrc: song.isrc || "", deezer: song.deezer || "", created: Date.now(), attempts: 0, steps: [] };
     jobs.unshift(j);
   }
   j.trigger = trigger;
@@ -155,9 +156,11 @@ function stage(j, id, signal) {
 function finish(j, status, text, kind) {
   j.status = status; j.finishedAt = j.lastRun = Date.now(); j.source = "";
   if (status === "completed") { j.stage = "done"; j.stageAt.done = Date.now(); }
-  if (["notfound", "linked", "error"].includes(status)) {
+  if (["notfound", "linked", "error", "streaming"].includes(status)) {
     const seen = new Set(), all = [...(j.foundLinks || []), ...listenLinks(j)];
-    j.links = all.filter((l) => !seen.has(l.url) && seen.add(l.url)).slice(0, 8);
+    // one button per service (the song's own page comes first, so it wins over the artist page)
+    const key = (l) => l.label.replace(/ \(официально\)$/, "");
+    j.links = all.filter((l) => !seen.has(l.url) && !seen.has(key(l)) && seen.add(l.url) && seen.add(key(l))).slice(0, 14);
   }
   step(j, text, kind || (status === "completed" ? "good" : status === "linked" ? "warn" : status === "cancelled" ? "muted" : "bad"));
   if (j.startedAt) {
@@ -220,21 +223,24 @@ async function process(j) {
     if (existing) { j.trackId = existing.id; return finish(j, "completed", "Файл уже есть в медиатеке, повторная загрузка не нужна"); }
     step(j, "В медиатеке этого файла нет", "muted");
     j.source = "iTunes · MusicBrainz"; emit(j);
-    const meta = await withTimeout(lookup(j, { signal }), 25000, "Каталог").catch((e) => { if (signal.aborted) throw abortErr(); step(j, e.message, "warn"); return { from: [] }; });
+    const meta = await withTimeout(lookup(j, { signal }), 45000, "Каталог").catch((e) => { if (signal.aborted) throw abortErr(); step(j, e.message, "warn"); return { from: [], log: [], links: [] }; });
+    for (const l of meta.log || []) step(j, l, "muted");
     if (meta.from.length) {
       if (!j.duration && meta.duration) j.duration = meta.duration;
-      for (const k of ["album", "cover", "buy", "genre"]) if (!j[k] && meta[k]) j[k] = meta[k];
+      for (const k of ["album", "cover", "buy", "genre", "isrc", "deezer"]) if (!j[k] && meta[k]) j[k] = meta[k];
+      if (j.isrc) step(j, "ISRC записи: " + j.isrc, "good");
       step(j, `${meta.from.join(" + ")}: ${[j.duration && "длительность " + fmt(j.duration), j.album && "альбом «" + j.album + "»"].filter(Boolean).join(", ") || "песня найдена"}`, "good");
     } else step(j, "Каталоги не подтвердили песню: сверка пойдёт без эталонной длительности", "warn");
 
     const S = webSettings();
-    const W = j.web = { mode: transport(), queries: buildQueries(j), engines: [], pages: [], files: [], stop: "",
+    const variants = queryVariants(j, { wide: S.wide, artist: primaryArtist(j.artist) });
+    const W = j.web = { mode: transport(), original: `${j.artist} ${j.title}`, queries: variants.map((v) => v.q), qwhy: variants.map((v) => v.why), engines: [], pages: [], files: [], stop: "", refusals: {},
       counts: { results: 0, queued: 0, checked: 0, skipped: 0, files: 0, allowed: 0, matched: 0, cached: 0 }, t0: Date.now() };
     step(j, MODE[W.mode], W.mode === "direct" ? "warn" : "muted");
 
     const queue = new Map(), visited = new Set(), cands = [], fileSeen = new Set();
     let good = 0;
-    const addLink = (label, url) => { if (!j.foundLinks.some((l) => l.url === url) && j.foundLinks.length < 6) j.foundLinks.push({ label, url }); };
+    const addLink = (label, url) => { if (!j.foundLinks.some((l) => l.url === url) && j.foundLinks.length < 14) j.foundLinks.push({ label, url }); };
     const logPage = (pg) => {
       W.pages.push(pg);
       if (W.pages.length > 150) W.pages.splice(0, W.pages.length - 150);
@@ -263,8 +269,9 @@ async function process(j) {
       if (c.download) W.counts.allowed++;
       if (m.ok) W.counts.matched++;
       if (m.ok && c.download) good++;
+      if (!c.download) W.refusals[c.why] = (W.refusals[c.why] || 0) + 1;
       W.files.push({ url: c.download || c.stream || c.url || "", page: c.page || "", src: c.source, title: c.title, artist: c.artist, dur: c.duration || 0,
-        fmt: c.format || "", lic: c.licence || "", ok: !!c.download, listen: !c.download && !!c.stream, why: c.why, m: Math.round(m.total * 100), match: m.ok, from: pg?.host || "" });
+        fmt: c.format || "", lic: c.licence || "", ver: m.version, isrc: m.isrc, ok: !!c.download, listen: !c.download && !!c.stream, why: c.why, m: Math.round(m.total * 100), match: m.ok, from: pg?.host || "" });
       if (W.files.length > 80) W.files.splice(0, W.files.length - 80);
     };
     // a file found on an ordinary page: LEVEL 5 permission comes from the page / record licence
@@ -285,12 +292,13 @@ async function process(j) {
       if (why) { rec.st = "skip"; rec.why = why; return; }
       emit(j);
       const t0 = Date.now(), errs = [];
-      for (const q of e.once ? [W.queries[0]] : W.queries) {
+      for (const q of e.once ? [W.queries[0]] : W.queries.slice(0, S.wide ? 9 : 4)) {
         if (signal.aborted) throw abortErr();
         try {
           const r = await withTimeout(runEngine(e, q, j, signal), 30000, e.name);
           rec.q++; if (r.cached) { rec.cached = true; W.counts.cached++; }
-          r.results.forEach((x, i) => addUrl(x, e.name, i));
+          if (r.note && !errs.includes(r.note)) errs.push(r.note);
+          r.results.forEach((x, i) => addUrl(x, x.via ? e.name.split(" (")[0] + " · " + x.via : e.name, i));
           rec.n += r.results.length;
           for (const c of r.files) { addCand(c, { host: e.name }); rec.files++; }
         } catch (err) {
@@ -307,9 +315,16 @@ async function process(j) {
         rec.st === "err" ? "warn" : rec.n || rec.files ? "info" : "muted");
       emit(j);
     }));
+    // official pages from the catalogs (MusicBrainz artist links, Deezer / iTunes song pages): real catalog data
+    if (meta.links?.length) {
+      const rec = { id: "catalogs", name: "Каталоги: официальные страницы (MusicBrainz, Deezer, iTunes)", kind: "music", st: "ok", n: 0, files: 0, why: "", ms: 0, q: 1, cached: false };
+      W.engines.push(rec);
+      meta.links.forEach((l, i) => { if (!/instagram|tiktok|genius|t\.me\//.test(l.url)) { addUrl({ url: l.url, title: `${l.label} — ${j.artist}`, snippet: l.why }, "официальная ссылка", i); rec.n++; } });
+      step(j, `Официальные страницы из каталогов: ${rec.n}`, rec.n ? "info" : "muted");
+    }
     const skippedEngines = W.engines.filter((e) => e.st === "skip");
     if (skippedEngines.length) step(j, "Не использованы: " + skippedEngines.map((e) => `${e.name} (${e.why})`).join("; "), "muted");
-    if (!W.engines.some((e) => e.st === "ok")) throw new Error("ни одна поисковая система не ответила");
+    if (!W.engines.some((e) => e.st === "ok")) throw new Error("ни одна поисковая система не ответила: " + W.engines.filter((e) => e.why).map((e) => e.name + " — " + e.why).join("; "));
     step(j, `Найдено ссылок: ${W.counts.results}, записей с аудио в архивах: ${cands.length}`, "info");
 
     /* LEVEL 2 + 3 — URL queue: open pages one by one, best first; read each one */
@@ -322,11 +337,11 @@ async function process(j) {
         for (const it of queue.values()) if (!best || it.prio > best.prio) best = it;
         if (!best) return null;
         queue.delete(best.key); visited.add(best.key); W.counts.queued = queue.size;
-        best.cl = classify(best.url);
+        best.cl = classify(best.url, j);
         if (!best.cl.skip) return best;
         logPage({ u: best.url, host: hostOf(best.url), title: best.title, st: "skip", why: best.cl.skip, eng: best.eng.join(", "), depth: best.depth, files: 0 });
         W.counts.skipped++;
-        if (best.cl.listen) addLink(best.cl.listen, best.url);
+        if (best.cl.listen) addLink(best.cl.listen + (best.eng.includes("официальная ссылка") ? " (официально)" : ""), best.url);
       }
     };
     const stopWhy = () => signal.aborted ? "отменено" : opened >= maxPages ? `достигнут лимит: ${maxPages} страниц` : Date.now() > deadline ? `достигнут лимит времени: ${S.maxSeconds} с`
@@ -357,6 +372,11 @@ async function process(j) {
             if (a.wall) { pg.st = "skip"; pg.why = a.wall; }
             else {
               pg.st = "ok"; pg.title = a.title || pg.title; pg.lic = a.licence?.label || "";
+              if (a.detected) {
+                const m = score(j, a.detected);
+                pg.found = `${a.detected.artist} — ${a.detected.title}`; pg.fm = Math.round(m.total * 100); pg.fok = m.ok; pg.fhow = a.detected.how;
+                if (m.ok) { W.counts.songPages = (W.counts.songPages || 0) + 1; if (!a.files.length) addLink(pg.host, r.url); }
+              }
               const page = { url: r.url, licence: a.licence, licenceText: a.licenceText };
               for (const f of a.files) addGeneric(f, page, pg);
               pg.files = a.files.length;
@@ -392,16 +412,16 @@ async function process(j) {
     /* LEVEL 4 — matching */
     stage(j, "match", signal);
     j.found = cands.length;
-    if (!cands.length) return finish(j, "notfound", `Аудиофайлов этой песни на проверенных страницах нет. Сохранил ссылки, где её можно послушать`);
+    if (!cands.length) return noFile(j, "аудиофайлов этой песни на проверенных страницах нет");
     const scored = cands.sort((a, b) => b.m.total - a.m.total || (!!b.c.download - !!a.c.download) || ((a.c.rank || 9) - (b.c.rank || 9)));
     for (const { c, m } of scored.slice(0, 6)) {
       const bits = [`название ${pct(m.title)}`, `исполнитель ${pct(m.artist)}`, m.album != null ? `альбом ${pct(m.album)}` : "",
-        m.dur == null ? "длительность ?" : `длительность ${m.durOk ? "✓" : "✗"} ${fmt(c.duration)}`, m.variant ? "другая версия" : "", c.format].filter(Boolean);
+        m.isrc ? "ISRC ✓" : "", m.dur == null ? "длительность ?" : `длительность ${m.durOk ? "✓" : "✗"} ${fmt(c.duration)}`, m.version !== "original" ? VERSION_RU[m.version] : "", c.format].filter(Boolean);
       step(j, `${c.source}: «${c.artist ? c.artist + " — " : ""}${c.title}» · ${bits.join(" · ")}`, m.ok ? "good" : "muted");
     }
     const matched = scored.filter((x) => x.m.ok);
     j.matched = matched.length;
-    if (!matched.length) return finish(j, "notfound", `Найдено ${cands.length} аудиофайлов, но ни один не совпал с песней. Сохранил ссылки, где её можно послушать`);
+    if (!matched.length) return noFile(j, `найдено ${cands.length} аудиофайлов, но ни один не совпал с песней`);
     step(j, `Совпадений: ${matched.length} из ${cands.length}`, "good");
 
     /* LEVEL 5 — permission + availability */
@@ -425,7 +445,7 @@ async function process(j) {
     if (!choice) {
       const st = matched.find((x) => x.c.stream);
       if (st) return await saveLink(j, st, signal);
-      return finish(j, "notfound", `Песня найдена (${matched[0].c.source}), но ${matched[0].c.why}. Сохранил ссылки, где её можно послушать`);
+      return noFile(j, `песня найдена (${matched[0].c.source}), но ${matched[0].c.why}`);
     }
     const c = choice.c;
     Object.assign(j, { origin: c.source, format: (choice.probe.kind || c.kind).toUpperCase(), size: choice.probe.size || c.size || 0, licence: c.licence, page: c.page });
@@ -466,6 +486,14 @@ async function process(j) {
       step(j, "Пропал интернет: продолжу, когда сеть появится", "warn"); save(); emit(j);
     } else finish(j, "error", "Ошибка: " + (e.message || e));
   } finally { cur = null; }
+}
+
+// No allowed file. If the song is on official streaming services, it is "Streaming Only"; otherwise "not found".
+const STREAM_SVC = /Spotify|Apple Music|Яндекс|Deezer|Звук|TIDAL|Qobuz|YouTube|SoundCloud|Bandcamp|VK|Napster|Pandora|Amazon/;
+function noFile(j, why) {
+  const svc = [...new Set((j.foundLinks || []).filter((l) => STREAM_SVC.test(l.label)).map((l) => l.label.replace(/ \(официально\)$/, "")))];
+  if (svc.length) return finish(j, "streaming", `Песня есть на ${svc.slice(0, 6).join(", ")}. Разрешённой загрузки нет (${why}). Ссылки для прослушивания сохранены`, "warn");
+  return finish(j, "notfound", `Не найдено: ${why}. Сохранил ссылки, где её можно поискать`);
 }
 
 // Download not allowed, but the source lets people listen: keep the listening link in the library.

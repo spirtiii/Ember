@@ -281,7 +281,7 @@ function wantRow(m, i, opts = {}) {
 function songRow(s, i) {
   const j = agent.jobFor(agent.jobKey(s.title, s.artist));
   return `<li class="row" data-song="${i}"><img class="cov" src="${esc(s.coverSmall || s.cover || PH)}" alt="" loading="lazy">
-    <div class="tx"><b>${esc(s.title)}</b><span>${s.explicit ? `<span class="tag">E</span>` : ""}${esc(s.artist)}${s.album ? " · " + esc(s.album) : ""}${s.duration ? " · " + fmt(s.duration) : ""}</span></div>
+    <div class="tx"><b>${esc(s.title)}</b><span>${s.explicit ? `<span class="tag">E</span>` : ""}${(s.sources || []).map((x) => `<span class="tag">${esc(x)}</span>`).join("")}${esc(s.artist)}${s.album ? " · " + esc(s.album) : ""}${s.duration ? " · " + fmt(s.duration) : ""}</span></div>
     ${j ? `<span class="st ${j.status}">${agent.STATUS[j.status]}</span>` : ""}</li>`;
 }
 function tile(img, title, sub, attr) {
@@ -372,7 +372,7 @@ function renderSong() {
         ${canSearch ? `<button class="btn ghost" data-act="songLink">${icon("dl")}По ссылке</button>` : ""}
       </div></div>
     ${j ? (j.status === "running" ? livePanel(j) : jobCard(j, true))
-      : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист, и поиск файла запустится сам. Агент проверит Jamendo, Audius, Internet Archive, Wikimedia Commons и ccMixter, сверит название, исполнителя и длительность и скачает файл, только если автор или лицензия это разрешают. Если скачать нельзя, он сохранит ссылку для прослушивания.</p></div>`}`;
+      : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист, и поиск файла запустится сам. Агент найдёт официальные страницы песни в каталогах, поищет её в интернете и открытых архивах, откроет найденные сайты, сверит исполнителя, название, длительность и ISRC и скачает файл, только если автор или лицензия это разрешают. Если песня есть только на стриминговых сервисах, он покажет «Только стриминг» и сохранит ссылки на них.</p></div>`}`;
 }
 
 /* library */
@@ -489,7 +489,7 @@ function stageState(j, id) {
   if (j.status === "running") return me < at ? "done" : me === at ? "now" : "todo";
   if (at < 0) return "todo";
   if (me < at) return "done";
-  if (me === at) return j.status === "linked" ? "warn" : j.status === "cancelled" ? "stop" : "fail";
+  if (me === at) return j.status === "linked" || j.status === "streaming" ? "warn" : j.status === "cancelled" ? "stop" : "fail";
   return "todo";
 }
 function stageList(j) {
@@ -521,7 +521,7 @@ function livePanel(j) {
         </div></div>
     </div>
     ${stageList(j)}
-    ${j.web ? `<button class="mini-btn" data-agenttab="web" style="margin:0 0 10px">${icon("search")}Веб-агент: что открыто и почему</button>` : ""}
+    ${j.web ? `<button class="mini-btn" data-agenttab="web" style="margin:0 0 10px">${icon("search")}Диагностика поиска: что открыто и почему</button>` : ""}
     <ul class="log">${tail.map((s) => `<li class="${s.kind}">${esc(s.text)}</li>`).join("")}</ul>
     <div class="job-acts"><button class="mini-btn" data-jcancel="${esc(j.id)}">${icon("x")}Отменить</button>${j.trigger ? `<span class="sub" style="align-self:center">Запуск ${TRIGGER[j.trigger] || ""}</span>` : ""}</div>
   </div>`;
@@ -540,10 +540,10 @@ function jobCard(j, open) {
     ${j.startedAt && j.status !== "queued" && j.status !== "offline" ? stageDots(j) : ""}
     ${meta ? `<div class="job-meta">${meta}</div>` : ""}
     ${exp ? `<ul class="log">${j.steps.map((s) => `<li class="${s.kind}">${esc(s.text)}</li>`).join("")}</ul>` : ""}
-    ${(j.status === "notfound" || j.status === "linked" || j.status === "error") && j.links?.length ? `<div class="links"><span class="sub">Послушать или купить:</span>${j.links.map((l) => `<a class="mini-btn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join("")}</div>` : ""}
+    ${(j.status === "notfound" || j.status === "linked" || j.status === "error" || j.status === "streaming") && j.links?.length ? `<div class="links"><span class="sub">${j.status === "streaming" ? "Streaming Only — слушать на:" : "Послушать или купить:"}</span>${j.links.map((l) => `<a class="mini-btn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join("")}</div>` : ""}
     <div class="job-acts">
       ${tr && playable(tr) ? `<button class="mini-btn acc" data-jplay="${esc(j.id)}">${icon("play")}Слушать${isDownloaded(tr) ? "" : " онлайн"}</button>` : ""}
-      ${failed || j.status === "linked" ? `<button class="mini-btn" data-jretry="${esc(j.id)}">${icon("retry")}Повторить поиск</button>` : ""}
+      ${failed || j.status === "linked" || j.status === "streaming" ? `<button class="mini-btn" data-jretry="${esc(j.id)}">${icon("retry")}Повторить поиск</button>` : ""}
       ${failed ? `<button class="mini-btn" data-jlink="${esc(j.id)}">${icon("dl")}По ссылке</button><button class="mini-btn" data-act="add">${icon("plus")}Свой файл</button>` : ""}
       ${j.status === "queued" || j.status === "offline" ? `<button class="mini-btn" data-jcancel="${esc(j.id)}">${icon("x")}Отменить</button>` : ""}
       ${!open ? `<button class="mini-btn" data-jobtoggle="${esc(j.id)}">${exp ? "Скрыть шаги" : "Шаги"}</button>` : ""}
@@ -554,8 +554,8 @@ function renderAgent() {
   setHeader("AI Поиск");
   const js = agent.allJobs(), cur = agent.current();
   const n = (st) => js.filter((j) => st.includes(j.status)).length;
-  const seg = `<div class="chips">${[["now", "Задачи"], ["web", "Веб-агент"], ["hist", "История"]].map(([k, l]) => `<button class="chip${ui.agentTab === k ? " on" : ""}" data-agenttab="${k}">${l}</button>`).join("")}</div>`;
-  const stats = `<div class="stat"><div><b>${n(agent.ACTIVE)}</b><span>в работе</span></div><div><b>${n(["completed"])}</b><span>скачано</span></div><div><b>${n(["linked"])}</b><span>онлайн</span></div><div><b>${n(["notfound", "error"])}</b><span>не найдено</span></div></div>`;
+  const seg = `<div class="chips">${[["now", "Задачи"], ["web", "Диагностика"], ["hist", "История"]].map(([k, l]) => `<button class="chip${ui.agentTab === k ? " on" : ""}" data-agenttab="${k}">${l}</button>`).join("")}</div>`;
+  const stats = `<div class="stat"><div><b>${n(agent.ACTIVE)}</b><span>в работе</span></div><div><b>${n(["completed"])}</b><span>скачано</span></div><div><b>${n(["linked", "streaming"])}</b><span>онлайн / стриминг</span></div><div><b>${n(["notfound", "error"])}</b><span>не найдено</span></div></div>`;
   const form = `<form class="field" id="agentForm">${icon("search")}<input id="agentQ" type="search" enterkeyhint="search" placeholder="Название песни или исполнитель"></form>`;
   if (ui.agentTab === "web") { view.innerHTML = form + seg + webPanel(); return bindAgentForm(); }
   if (ui.agentTab === "hist") {
@@ -579,7 +579,7 @@ function renderAgent() {
       <span>${queue.length ? "Задачи в очереди начнутся, когда появится интернет" : "Добавь песню в избранное или плейлист, и поиск файла начнётся сам"}</span></div></div></div>`}
     ${queue.length ? `<div class="sec"><h2>Очередь · ${queue.length}</h2></div>${queue.map((j) => `<div class="qrow"><img src="${esc(j.cover || PH)}" alt=""><div class="tx"><b>${esc(j.title)}</b><span>${esc(j.artist)}${j.trigger ? " · " + (TRIGGER[j.trigger] || "") : ""}</span></div><span class="st ${j.status}">${agent.STATUS[j.status]}</span><button class="icon-btn" data-jcancel="${esc(j.id)}" aria-label="Отменить">${icon("x")}</button></div>`).join("")}` : ""}
     <div class="sec"><h2>Результаты</h2>${n(["notfound", "error", "cancelled"]) ? `<button data-act="retryFailed">${icon("retry")} Повторить ненайденные</button>` : ""}</div>
-    <div class="chips">${[["all", "Все"], ["completed", "Скачано"], ["linked", "Онлайн"], ["fail", "Не найдено"]].map(([k, l]) => `<button class="chip${filt === k ? " on" : ""}" data-agentfilter="${k}">${l}</button>`).join("")}</div>
+    <div class="chips">${[["all", "Все"], ["completed", "Скачано"], ["linked", "Онлайн"], ["streaming", "Стриминг"], ["fail", "Не найдено"]].map(([k, l]) => `<button class="chip${filt === k ? " on" : ""}" data-agentfilter="${k}">${l}</button>`).join("")}</div>
     ${done.length ? done.map((j) => jobCard(j)).join("") + (n(["completed", "cancelled"]) ? `<div class="btns" style="justify-content:center"><button class="btn ghost" data-act="clearJobs">Убрать готовые</button></div>` : "")
       : empty("Пока пусто", js.length ? "В этом фильтре задач нет" : "Найди песню и добавь её в избранное или плейлист. Агент сразу начнёт искать файл", js.length ? "" : `<button class="btn" data-act="goSearch">${icon("search")}К поиску</button>`)}
     <p class="pad sub" style="margin-top:18px">Агент ищет по всему открытому интернету: поисковые системы (DuckDuckGo, Marginalia, Google и Brave по своему ключу), открытые архивы (Openverse, Internet Archive, Jamendo, Audius, Wikimedia Commons, ccMixter), затем сам открывает найденные сайты и изучает их. Скачивает только то, что разрешил автор или свободная лицензия. Платные и закрытые файлы не трогает, защиту не обходит. Если скачать нельзя, сохраняет ссылку для прослушивания.${transport() === "direct" ? " <b>Сейчас без прокси:</b> браузер даёт читать только сайты с открытым доступом, поэтому полный веб-поиск — в Android-приложении или через свой прокси (Настройки)." : ""}</p>`;
@@ -589,15 +589,26 @@ function renderAgent() {
 const MODE_LABEL = { native: "Android: читает любые сайты напрямую", proxy: "сайт + твой прокси: читает любые сайты", direct: "сайт без прокси: только сайты с открытым доступом (CORS)" };
 const PG_ST = { open: ["now", "открываю…"], ok: ["ok", "проверено"], file: ["ok", "файл"], skip: ["skip", "пропущено"], err: ["bad", "ошибка"] };
 const EN_ST = { run: ["now", "ищет…"], ok: ["ok", "ответил"], skip: ["skip", "не используется"], err: ["bad", "ошибка"] };
+// what the catalogs answered to the last searches on the Search page
+function catalogDiag() {
+  const log = C.catalogLog.slice(0, 6);
+  if (!log.length) return "";
+  return `<div class="sec"><h2>Поиск в каталогах</h2></div><ul class="web-list">${log.map((x) => `<li class="${x.total ? "ok" : "bad"}"><i></i><div><b>«${esc(x.q)}» → ${x.total ?? 0} песен</b>
+    ${x.sources.map((s) => `<span${s.err ? ' class="why"' : ""}>${esc(s.name)}: ${s.err ? "ошибка — " + esc(s.err) : s.n + " результатов"} · ${clock(s.ms)}</span>`).join("")}</div><em>${ago(x.t)}</em></li>`).join("")}</ul>`;
+}
 function webPanel() {
   const withWeb = agent.allJobs().filter((j) => j.web).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
   const cur = agent.current();
   const j = (cur && cur.web ? cur : null) || withWeb.find((x) => x.id === ui.webJob) || withWeb[0];
-  if (!j) return empty("Веб-агент ещё не запускался", "Когда агент начнёт искать песню, здесь будет видно каждую поисковую систему, каждую открытую страницу и каждый найденный аудиофайл — только реальные запросы");
+  const cat = catalogDiag();
+  if (!j) return cat + empty("Веб-агент ещё не запускался", "Когда агент начнёт искать песню, здесь будет видно каждую поисковую систему, каждую открытую страницу и каждый найденный аудиофайл — только реальные запросы");
   const W = j.web, c = W.counts, running = j === cur;
   const picker = withWeb.length > 1 ? `<select class="select" id="webJob" aria-label="Поиск">${withWeb.map((x) => `<option value="${esc(x.id)}"${x === j ? " selected" : ""}>${esc(x.artist + " — " + x.title)}${x === cur ? " (идёт)" : ""}</option>`).join("")}</select>` : "";
   const result = running ? `Идёт поиск · ${jobLine(j)}` : `${agent.STATUS[j.status] || j.status}: ${j.steps.at(-1)?.text || ""}`;
   const num = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
+  const opened = W.pages.filter((p) => p.st !== "skip").length, processed = W.pages.filter((p) => p.st === "ok").length;
+  const errors = [...W.engines.filter((e) => e.why && e.st !== "skip").map((e) => [e.name, e.why]), ...W.pages.filter((p) => p.st === "err").map((p) => [p.host, p.why])];
+  const refusals = Object.entries(W.refusals || {}).sort((a, b) => b[1] - a[1]);
   const pages = W.pages.slice().reverse().filter((p) => ui.webPages === "all" || (ui.webPages === "files" ? p.files : ui.webPages === "skip" ? p.st === "skip" || p.st === "err" : p.st === "ok"));
   const files = W.files.slice().sort((a, b) => b.match - a.match || b.m - a.m || b.ok - a.ok);
   return `<div class="web">
@@ -605,10 +616,15 @@ function webPanel() {
     <div class="panel web-h"><b>${esc(j.artist)} — ${esc(j.title)}</b>
       <div class="sub">${esc(MODE_LABEL[W.mode] || W.mode)} · ${clock(elapsed(j))}${W.stop ? " · " + esc(W.stop) : ""}</div>
       <div class="web-res st-${j.status}">${esc(result)}</div></div>
-    <div class="stat web-n">${num(c.results, "найдено ссылок")}${num(c.queued, "в очереди")}${num(c.checked, "страниц проверено")}${num(c.skipped, "пропущено")}${num(c.files, "аудиофайлов")}${num(c.allowed, "можно скачать")}${num(c.matched, "совпали")}${num(c.cached, "из кэша")}</div>
-    <div class="sec"><h2>Запросы</h2></div>
-    <div class="pad web-q">${W.queries.map((q) => `<code>${esc(q)}</code>`).join(" ")}</div>
-    <div class="sec"><h2>Поисковые системы · LEVEL 1</h2></div>
+    <div class="stat web-n">${num(c.results, "найдено ссылок")}${num(opened, "страниц открыто")}${num(processed, "обработано успешно")}${num(c.skipped, "пропущено")}${num(c.files, "аудиофайлов")}${num(c.matched + (c.songPages || 0), "совпадений")}${num(c.allowed, "можно скачать")}${num(c.queued, "осталось в очереди")}</div>
+    <div class="sec"><h2>Исходный запрос</h2></div>
+    <div class="pad web-q"><code>${esc(W.original || j.artist + " " + j.title)}</code>${j.isrc ? `<code>ISRC ${esc(j.isrc)}</code>` : ""}${j.duration ? `<code>${fmt(j.duration)}</code>` : ""}${j.album ? `<code>${esc(j.album)}</code>` : ""}</div>
+    <div class="sec"><h2>Варианты запроса · ${W.queries.length}</h2></div>
+    <div class="pad web-q">${W.queries.map((q, i) => `<code title="${esc(W.qwhy?.[i] || "")}">${esc(q)}</code>`).join(" ")}</div>
+    ${W.qwhy ? `<p class="pad sub" style="margin-top:0">${W.qwhy.map(esc).join(" · ")}</p>` : ""}
+    ${errors.length ? `<div class="sec"><h2>Ошибки · ${errors.length}</h2></div><ul class="web-list">${errors.slice(0, 30).map(([n, w]) => `<li class="bad"><i></i><div><b>${esc(n)}</b><span class="why">${esc(w)}</span></div></li>`).join("")}</ul>` : ""}
+    ${refusals.length ? `<div class="sec"><h2>Почему не скачано</h2></div><ul class="web-list">${refusals.map(([w, n]) => `<li class="skip"><i></i><div><span class="why">${esc(w)}</span></div><em>${n} файл.</em></li>`).join("")}</ul>` : ""}
+    <div class="sec"><h2>Поисковые системы и каталоги · LEVEL 1</h2></div>
     <ul class="web-list">${W.engines.map((e) => `<li class="${EN_ST[e.st]?.[0] || ""}"><i></i><div><b>${esc(e.name)}</b>
       <span>${e.st === "ok" ? [e.n ? e.n + " ссылок" : "", e.files ? e.files + " записей с аудио" : "", !e.n && !e.files ? "ничего не нашёл" : "", e.q > 1 ? "запросов " + e.q : "", e.cached ? "из кэша" : "", e.ms ? clock(e.ms) : ""].filter(Boolean).join(" · ") : esc(e.why || EN_ST[e.st]?.[1] || "")}</span>
       ${e.st === "ok" && e.why ? `<span class="why">${esc(e.why)}</span>` : ""}</div><em>${EN_ST[e.st]?.[1] || ""}</em></li>`).join("")}</ul>
@@ -618,6 +634,7 @@ function webPanel() {
       <b>${esc(p.host)}</b>${p.via ? ` <small class="tag">${esc(p.via)}</small>` : ""}${p.cached ? ` <small class="tag">кэш</small>` : ""}${p.depth ? ` <small class="tag">переход</small>` : ""}
       <a href="${esc(p.u)}" target="_blank" rel="noopener noreferrer">${esc(p.u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 90))}</a>
       ${p.title ? `<span>${esc(p.title.slice(0, 110))}</span>` : ""}
+      ${p.found ? `<span class="${p.fok ? "okt" : ""}">распознано: ${esc(p.found)} · совпадение ${p.fm}%${p.fok ? " ✓" : ""} (${esc(p.fhow)})</span>` : ""}
       <span class="why">${p.files ? `аудиофайлов: ${p.files}${p.lic ? " · лицензия " + esc(p.lic) : ""}` : esc(p.why || "")}${p.files && p.why ? " · " + esc(p.why) : ""}</span>
       <small>${esc(p.eng || "")}${p.ms ? " · " + clock(p.ms) : ""}</small></div><em>${PG_ST[p.st]?.[1] || ""}</em></li>`).join("")}</ul>`
       : `<p class="pad sub">${W.pages.length ? "В этом фильтре страниц нет" : running ? "Страницы ещё не открывались" : "Ни одна страница не открывалась"}</p>`}
@@ -626,9 +643,11 @@ function webPanel() {
       <b>${esc(f.artist ? f.artist + " — " : "")}${esc(f.title || "без названия")}</b>
       <span>${esc(f.src)}${f.from && f.from !== f.src ? " · найдено через " + esc(f.from) : ""} · ${esc([f.fmt, f.dur ? fmt(f.dur) : "", f.lic].filter(Boolean).join(" · "))}</span>
       <span class="why">${f.ok ? "✓ можно скачать: " : f.listen ? "только слушать: " : "✗ нельзя скачать: "}${esc(f.why || "")}</span>
+      ${f.ver && f.ver !== "original" || f.isrc ? `<span>${f.isrc ? "ISRC совпадает · " : ""}${f.ver && f.ver !== "original" ? "версия: " + esc(f.ver) : ""}</span>` : ""}
       ${f.page ? `<a href="${esc(f.page)}" target="_blank" rel="noopener noreferrer">${esc(f.page.replace(/^https?:\/\/(www\.)?/, "").slice(0, 80))}</a>` : ""}</div>
       <em>${f.m}%${f.match ? " ✓" : ""}</em></li>`).join("")}</ul>`
       : `<p class="pad sub">${running ? "Пока не найдено" : "Аудиофайлов не найдено"}</p>`}
+    ${cat}
     <p class="pad sub">Показаны только реальные запросы этого поиска. Агент соблюдает robots.txt каждого сайта, делает паузу не меньше 1,5 с между запросами к одному сайту (или дольше, если сайт просит Crawl-delay), открывает не больше трёх страниц одновременно и не открывает одну и ту же страницу повторно в течение суток (кэш).</p>
   </div>`;
 }
@@ -679,23 +698,20 @@ async function renderSettings() {
       <p>Открой exportify.app, войди через Spotify и скачай плейлист в CSV. Потом в Медиатеке → Плейлисты нажми «Из Spotify (CSV)». Для треков, которых у тебя нет, агент сам запустит поиск.</p></div>
     <div class="panel ws"><b>Веб-агент</b>
       <p>Режим сейчас: ${esc({ native: "Android-приложение — агент читает любые сайты напрямую", proxy: "сайт + твой прокси — агент читает любые сайты", direct: "сайт без прокси — браузер разрешает читать только сайты с открытым доступом (CORS), поэтому DuckDuckGo, Brave и обычные страницы недоступны" }[transport()])}.</p>
-      ${isNative ? "" : `${inp("proxy", "Адрес своего прокси", ws.proxy, "url", "https://ember-proxy.<имя>.workers.dev")}${inp("proxyToken", "Токен прокси", ws.proxyToken, "password", "если задан в воркере")}
-      <p class="sub">Прокси — твой собственный Cloudflare Worker из файла proxy/cloudflare-worker.js в репозитории (бесплатно, инструкция в README). Он только пересылает запросы агента; robots.txt и паузы агент соблюдает сам.</p>`}
+      ${inp("proxy", "Сервер поиска Ember (свой Cloudflare Worker)", ws.proxy, "url", "https://ember-proxy.<имя>.workers.dev")}${inp("proxyToken", "Токен сервера", ws.proxyToken, "password", "если задан в воркере")}
+      <p class="sub">Сервер — твой собственный воркер из файла proxy/cloudflare-worker.js (бесплатно, инструкция в README). Он ищет через Brave Search, Google Programmable Search и DuckDuckGo с ключами, которые хранятся только на сервере${isNative ? "" : ", и даёт сайту читать любые страницы"}. robots.txt, паузы и проверку лицензий агент соблюдает сам.</p>
+      ${ws.proxy ? `<button class="btn ghost" data-act="webServerCheck">Проверить сервер</button><p class="sub" id="serverCaps"></p>` : ""}
       ${inp("maxPages", "Сколько страниц открывать за поиск", ws.maxPages, "number")}
       ${inp("maxSeconds", "Лимит времени на поиск, секунд", ws.maxSeconds, "number")}
       ${chk("stopEarly", "Остановиться на первом подходящем файле", "Не открывать остальные страницы, когда найден файл с разрешением", ws.stopEarly)}
-      ${chk("wide", "Расширенный поиск", "4 варианта запроса вместо 2 (дольше, больше страниц)", ws.wide)}
-      <p class="sub" style="margin-top:12px">Ключи поисковых API (необязательно, хранятся только на этом устройстве):</p>
-      ${inp("googleKey", "Google Programmable Search: ключ API", ws.googleKey, "password")}${inp("googleCx", "Google: ID поисковой системы (cx)", ws.googleCx)}
-      ${inp("braveKey", "Brave Search API: ключ", ws.braveKey, "password")}${inp("mojeekKey", "Mojeek API: ключ", ws.mojeekKey, "password")}
-      ${inp("openverseToken", "Openverse: токен (больше запросов в час)", ws.openverseToken, "password")}${inp("marginaliaKey", "Marginalia: ключ", ws.marginaliaKey, "text", "public")}
+      ${chk("wide", "Расширенный поиск", "Все варианты запроса (до 9) вместо 4: дольше, больше страниц", ws.wide)}
       <div class="kv"><span>Кэш веб-агента</span><b>${wc.n} записей · ${mb(wc.bytes)}</b></div>
       <p class="sub">robots.txt хранится сутки, страницы — сутки, ответы поисковиков — 6 часов. Повторный поиск той же песни не открывает те же страницы заново.</p>
       <button class="btn ghost" data-act="webCacheClear">Очистить кэш</button></div>
     <div class="panel"><b>Откуда музыка</b>
       <p>Поиск, обложки и эталонная длительность берутся из каталога iTunes (запасной источник — MusicBrainz). Веб-агент ищет песню по открытому интернету (поисковые системы и открытые музыкальные архивы), сам открывает найденные сайты и скачивает только то, что разрешил автор или свободная лицензия (Creative Commons, общественное достояние). Если скачать нельзя, сохраняется ссылка для прослушивания. Файлы хранятся ${isNative ? "в памяти телефона" : "в хранилище браузера (IndexedDB)"}. Тексты песен приходят из LRCLIB. Рекламы нет.</p>
       ${!isNative && isIOS ? `<p>На iPhone: «Поделиться» → «На экран Домой», и Ember будет запускаться как приложение.</p>` : ""}</div>
-    <p class="pad sub" style="text-align:center">Ember 3.1</p>`;
+    <p class="pad sub" style="text-align:center">Ember 3.2</p>`;
   $("#autoplay").onchange = (e) => taste.setAutoplay(e.target.checked);
   for (const el of view.querySelectorAll("[id^='ws-']")) el.onchange = () => {
     const k = el.id.slice(3);
@@ -750,7 +766,7 @@ async function addSong(s, playlistId) {
   await savePlaylist(p);
   if (!owned || !isDownloaded(owned)) {
     const j = await agent.want(s, { trigger: playlistId === "fav" ? "fav" : "playlist" });
-    toast(j.status === "linked" ? "Добавлено. Скачать нельзя, сохранена ссылка для прослушивания" : agent.ACTIVE.includes(j.status) ? "Добавлено. Агент ищет файл" : "Добавлено в «" + p.name + "»");
+    toast(j.status === "linked" ? "Добавлено. Скачать нельзя, сохранена ссылка для прослушивания" : j.status === "streaming" ? "Добавлено. Песня есть только на стриминговых сервисах" : agent.ACTIVE.includes(j.status) ? "Добавлено. Агент ищет файл" : "Добавлено в «" + p.name + "»");
   } else toast("Добавлено в «" + p.name + "»");
   render();
 }
@@ -827,6 +843,17 @@ const actions = {
     stopPreview(); P.playList(r, 0);
   },
   clearJobs: () => agent.clearFinished(),
+  webServerCheck: async () => {
+    const el = $("#serverCaps"), s = webSettings();
+    el.textContent = "Проверяю…";
+    try {
+      const r = await fetch(s.proxy.replace(/\/+$/, "") + "/caps", { headers: s.proxyToken ? { "X-Ember-Token": s.proxyToken } : {} });
+      if (r.status === 401) throw new Error("сервер отклонил токен");
+      if (!r.ok) throw new Error("сервер ответил " + r.status + (r.status === 404 ? " — обнови воркер до новой версии" : ""));
+      const d = await r.json();
+      el.textContent = "Сервер отвечает. Поиск: " + d.search.map((e) => e.name + (e.on ? " — подключён" : " — нет ключа")).join("; ");
+    } catch (e) { el.textContent = "Ошибка: " + e.message; }
+  },
   webCacheClear: async () => { await cacheClear(); toast("Кэш веб-агента очищен"); renderSettings(); },
   clearHist: () => { agent.clearHistory(); toast("История очищена"); },
   retryFailed: () => { agent.retryFailed(); toast("Повторяю поиск"); },

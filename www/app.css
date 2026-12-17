@@ -350,3 +350,6 @@ a.mini-btn{color:inherit;text-decoration:none}
 .ws .wsc input{width:24px;height:24px;accent-color:var(--ember);flex:none}
 .web-n div{padding:8px}.web-n span{font-size:11px;line-height:1.2;display:block}
 @media (max-width:340px){.web-n{grid-template-columns:repeat(2,1fr)}}
+.st.streaming{background:color-mix(in srgb,#f472b6 16%,transparent);color:#f9a8d4}
+.web-res.st-streaming{color:#f9a8d4}
+.web-list span.okt{color:var(--ok)}

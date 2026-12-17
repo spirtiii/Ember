@@ -6,9 +6,7 @@ const DEFAULTS = {
   stopEarly: true,       // stop navigating once an exact, allowed file is found
   wide: false,           // 3 query variants instead of 2
   proxy: "",             // own proxy (proxy/cloudflare-worker.js) so the website can read any page
-  proxyToken: "",
-  braveKey: "", googleKey: "", googleCx: "", mojeekKey: "", openverseToken: "",
-  marginaliaKey: "public"
+  proxyToken: ""
 };
 let cur = null;
 export function webSettings() {

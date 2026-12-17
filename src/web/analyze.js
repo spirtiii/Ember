@@ -4,6 +4,15 @@
 import { norm } from "../agent/match.js";
 
 const AUDIO_EXT = /\.(mp3|ogg|oga|opus|flac|wav|m4a|aac)(\?|#|$)/i;
+// An address of an audio file — but not a page named after an artist like "nyan.mp3" (…/artist/nyan.mp3).
+export function isAudioUrl(url, want) {
+  let seg = "";
+  try { const u = new URL(url); seg = decodeURIComponent(u.pathname.split("/").pop() || ""); } catch { return AUDIO_EXT.test(url); }
+  if (!AUDIO_EXT.test(seg + "?")) return false;
+  const name = (want?.artist || "").toLowerCase().trim();
+  if (name && AUDIO_EXT.test(name + "?") && (seg.toLowerCase() === name || norm(seg) === norm(name))) return false;
+  return true;
+}
 const extOf = (u) => (String(u).match(AUDIO_EXT)?.[1] || "").toLowerCase();
 const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
 
@@ -90,11 +99,11 @@ export function analyzeHtml(html, pageUrl, want) {
   // links to audio files
   for (const a of doc.querySelectorAll("a[href]")) {
     const h = a.getAttribute("href");
-    if (AUDIO_EXT.test(h)) add(h, { via: a.hasAttribute("download") || /download|скачать|mp3/i.test(a.textContent) ? "ссылка «скачать»" : "ссылка на аудиофайл", text: clean(a.textContent).slice(0, 120) });
+    if (isAudioUrl(abs(h), want)) add(h, { via: a.hasAttribute("download") || /download|скачать|mp3/i.test(a.textContent) ? "ссылка «скачать»" : "ссылка на аудиофайл", text: clean(a.textContent).slice(0, 120) });
   }
   // audio URLs written into the page's scripts / data attributes (common in players)
   const scriptUrls = html.match(/https?:\\?\/\\?\/[^"'\s<>()]+?\.(mp3|ogg|oga|opus|flac|m4a|wav)(\?[^"'\s<>()]*)?(?=["'\s<>)])/gi) || [];
-  for (const u of scriptUrls.slice(0, 30)) add(u.replace(/\\\//g, "/"), { via: "адрес файла в коде страницы" });
+  for (const u of scriptUrls.slice(0, 30).filter((x) => isAudioUrl(x.replace(/\\\//g, "/"), want))) add(u.replace(/\\\//g, "/"), { via: "адрес файла в коде страницы" });
   if (out.files.length > 40) out.files.length = 40;
 
   // fill the gaps: "Artist - Title.mp3", the link text, or the page title for single-track pages
@@ -110,13 +119,23 @@ export function analyzeHtml(html, pageUrl, want) {
     f.contextTitle ||= out.title;
   }
 
+  /* which song the page is about: schema.org recording, music meta tags, or "Artist - Title" in its title */
+  const fromTitle = (t) => {
+    const core = String(t || "").split(/\s[|•·]\s|,\s*(chords|lyrics|аккорды|текст|слова|tabs|скачать|слушать|download|listen)/i)[0];
+    const m = core.match(/^(.{1,80}?)\s[-–—]\s(.{1,120})$/);
+    return m ? { artist: clean(m[1]).replace(/^["«]|["»]$/g, ""), title: clean(m[2]).replace(/^["«]|["»]$/g, "").replace(/\s*\((official|lyrics?|audio|video|клип|текст)[^)]*\)\s*$/i, "") } : null;
+  };
+  if (out.recording?.title && out.recording.artist) out.detected = { artist: out.recording.artist, title: out.recording.title, how: "schema.org" };
+  else if (meta("og:type").startsWith("music.song") && out.musician) out.detected = { artist: out.musician, title: out.title, how: "метатеги music" };
+  else { const d = fromTitle(meta("og:title")) || fromTitle(doc.title); if (d) out.detected = { ...d, how: "заголовок страницы" }; }
+
   /* links worth opening next (depth 1): their text or address mentions the song */
   const tt = norm(want.title), host = new URL(pageUrl).host;
   if (tt.length >= 3) {
     const picked = new Set();
     for (const a of doc.querySelectorAll("a[href]")) {
       const u = abs(a.getAttribute("href"));
-      if (!/^https?:/.test(u) || AUDIO_EXT.test(u) || u.split("#")[0] === pageUrl.split("#")[0] || picked.has(u)) continue;
+      if (!/^https?:/.test(u) || isAudioUrl(u, want) || u.split("#")[0] === pageUrl.split("#")[0] || picked.has(u)) continue;
       let path = u; try { path = decodeURIComponent(u); } catch {}
       const txt = norm(a.textContent) + "|" + norm(path);
       if (!txt.includes(tt)) continue;

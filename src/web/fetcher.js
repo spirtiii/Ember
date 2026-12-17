@@ -10,7 +10,7 @@ import { db } from "../db.js";
 import { parseRobots, isAllowed, crawlDelay } from "./robots.js";
 import { webSettings } from "./settings.js";
 
-export const UA = "Mozilla/5.0 (compatible; EmberWebAgent/3.1; +https://github.com/spirtiii/Ember)";
+export const UA = "Mozilla/5.0 (compatible; EmberWebAgent/3.2; +https://github.com/spirtiii/Ember)";
 export const transport = () => (isNative ? "native" : webSettings().proxy ? "proxy" : "direct");
 export const canReadAnySite = () => transport() !== "direct";
 const abortErr = () => Object.assign(new Error("Отменено"), { name: "AbortError" });
