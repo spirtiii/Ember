@@ -1,5 +1,6 @@
 // Colour themes. Each sets the page tokens and the colours of the floating particles.
 export const THEMES = {
+  midnight: { name: "Полночь", bg: "#000000", bg2: "#0e0c15", bg3: "#1a1625", line: "#2a2438", ink: "#f4f1fb", mute: "#9d96b2", acc: "#8b5cf6", acc2: "#c4b5fd", on: "#ffffff", dots: [[139,92,246],[196,181,253],[217,70,239]] },
   ember:   { name: "Угли",     bg: "#14100e", bg2: "#1e1916", bg3: "#2a2320", line: "#3a302b", ink: "#f6ece4", mute: "#a8988d", acc: "#ff6a2b", acc2: "#ffb347", on: "#1a0d05", dots: [[255,106,43],[255,179,71]] },
   violet:  { name: "Фиолет",   bg: "#0b0b0f", bg2: "#16161d", bg3: "#22222c", line: "#2e2e3a", ink: "#f2f0f8", mute: "#9a97ab", acc: "#8b5cf6", acc2: "#c084fc", on: "#ffffff", dots: [[139,92,246],[192,132,252]] },
   ocean:   { name: "Океан",    bg: "#07121a", bg2: "#0e1d28", bg3: "#162a38", line: "#21384a", ink: "#e8f4fb", mute: "#8aa6b8", acc: "#22b8e8", acc2: "#5eead4", on: "#04131c", dots: [[34,184,232],[94,234,212]] },
@@ -14,12 +15,14 @@ export const THEMES = {
 
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
+// New key: everyone starts on the black / violet theme once, then their own choice is kept.
+const KEY = "ember.theme.v3";
 export function currentTheme() {
-  try { return THEMES[localStorage.getItem("ember.theme")] ? localStorage.getItem("ember.theme") : "ember"; } catch { return "ember"; }
+  try { return THEMES[localStorage.getItem(KEY)] ? localStorage.getItem(KEY) : "midnight"; } catch { return "midnight"; }
 }
 
 export function applyTheme(id) {
-  const t = THEMES[id] || THEMES.ember, r = document.documentElement.style;
+  const t = THEMES[id] || THEMES.midnight, r = document.documentElement.style;
   const set = (k, v) => r.setProperty(k, v);
   set("--ash", t.bg); set("--ash2", t.bg2); set("--ash3", t.bg3); set("--line", t.line);
   set("--ink", t.ink); set("--mute", t.mute); set("--ember", t.acc); set("--amber", t.acc2); set("--on-acc", t.on);
@@ -27,6 +30,6 @@ export function applyTheme(id) {
   set("--bar", `rgba(${hex(t.bg).join(",")},.94)`); set("--float", `rgba(${hex(t.bg3).join(",")},.9)`);
   document.documentElement.style.colorScheme = t.light ? "light" : "dark";
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", t.bg);
-  try { localStorage.setItem("ember.theme", id); } catch {}
+  try { localStorage.setItem(KEY, id); } catch {}
   return t;
 }

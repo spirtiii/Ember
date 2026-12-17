@@ -1,13 +1,14 @@
 import { db, persist, usage } from "./db.js";
-import { readTags, audioDuration } from "./tags.js";
+import { readTags } from "./tags.js";
 import * as J from "./jamendo.js";
 import { parseLRC, fetchLyrics } from "./lyrics.js";
 import * as P from "./player.js";
 import { startEmbers, coverColors } from "./bg.js";
-import { isNative, isIOS, downloadAudio, deleteFile } from "./platform.js";
+import { isNative, isIOS, downloadAudio, deleteFile, fileExists, audioDuration, blobToDataURL } from "./platform.js";
+import { getImage } from "./net.js";
 import { initSync, signIn, logOut, push, account, onAccount, configured } from "./sync.js";
 import * as C from "./catalog.js";
-import * as agent from "./agent.js";
+import * as agent from "./agent/index.js";
 import { THEMES, applyTheme, currentTheme } from "./themes.js";
 import * as taste from "./taste.js";
 
@@ -19,7 +20,7 @@ const key = agent.jobKey;
 const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const icon = (id) => `<svg><use href="#i-${id}"/></svg>`;
-const PH = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g" cx=".5" cy=".7" r=".7"><stop offset="0" stop-color="#ffb347"/><stop offset=".4" stop-color="#ff6a2b"/><stop offset="1" stop-color="#2a1208"/></radialGradient></defs><rect width="100" height="100" fill="#2a2320"/><circle cx="50" cy="58" r="22" fill="url(#g)"/></svg>`);
+const PH = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g" cx=".5" cy=".7" r=".7"><stop offset="0" stop-color="#e9d5ff"/><stop offset=".4" stop-color="#8b5cf6"/><stop offset="1" stop-color="#150a2b"/></radialGradient></defs><rect width="100" height="100" fill="#14111c"/><circle cx="50" cy="58" r="22" fill="url(#g)"/></svg>`);
 
 let toastT;
 function toast(msg, ms = 2600) {
@@ -32,7 +33,8 @@ function sheet(html, onClick) {
   s.innerHTML = html; s.hidden = b.hidden = false;
   const close = () => { s.hidden = b.hidden = true; s.onclick = null; };
   b.onclick = close;
-  s.onclick = (e) => { const o = e.target.closest("[data-act]"); if (o) { const keep = onClick?.(o.dataset.act, o, close); if (!keep) close(); } };
+  // only an explicit `true` keeps the sheet open (async handlers return a Promise, which must not)
+  s.onclick = (e) => { const o = e.target.closest("[data-act]"); if (o) { const keep = onClick?.(o.dataset.act, o, close); if (keep !== true) close(); } };
   return close;
 }
 function ask(title, value = "", placeholder = "") {
@@ -72,7 +74,10 @@ function cover(t) {
   return t.coverUrl || PH;
 }
 const isDownloaded = (t) => !!(t.audio || t.file);
-const playable = (t) => t && (isDownloaded(t) || (t.source === "jamendo" && t.stream));
+const playable = (t) => t && (isDownloaded(t) || !!t.stream);
+const SRC_TAG = { jamendo: "CC", archive: "IA", ccmixter: "CC", link: "ссылка" };
+const ORIGIN_TAG = { "Jamendo": "Jamendo", "Audius": "Audius", "Internet Archive": "Archive", "Wikimedia Commons": "Commons", "ccMixter": "ccMixter", "ссылка": "ссылка" };
+const srcTag = (t) => (t.source === "agent" ? ORIGIN_TAG[t.origin] || "" : SRC_TAG[t.source] || "");
 
 async function saveTrack(t, sync = true) {
   t.addedAt ||= Date.now();
@@ -90,15 +95,15 @@ P.setResolver(async (t) => {
   const cur = tracks.get(t.id) || t;
   if (cur.audio) return cur.audio;
   if (cur.file) return "file:" + cur.file;
-  if (cur.source === "jamendo" && cur.stream) {
-    if (!navigator.onLine) { toast("Нет интернета, а трек не скачан"); return null; }
+  if (cur.stream) {
+    if (!navigator.onLine) { toast("Нет интернета, а трек сохранён только как ссылка"); return null; }
     return cur.stream;
   }
   toast(`«${cur.title}» нет на этом устройстве`); return null;
 });
 
 /* ---------------- sync hooks ---------------- */
-const META = ["id", "source", "jamendoId", "title", "artist", "album", "duration", "coverUrl", "stream", "download", "license", "page", "addedAt", "genre", "tags"];
+const META = ["id", "source", "origin", "jamendoId", "title", "artist", "album", "duration", "coverUrl", "stream", "online", "download", "license", "page", "addedAt", "genre", "tags", "wantKey", "format"];
 initSync({
   collect: async () => ({
     playlists: [...playlists.values()].map(({ id, name, items, updatedAt, createdAt }) => ({ id, name, items, updatedAt, createdAt })),
@@ -111,7 +116,7 @@ initSync({
     for (const id of [...playlists.keys()]) if (deleted[id] && id !== "fav") { playlists.delete(id); await db.del("playlists", id); }
     for (const t of m.library) if (!tracks.has(t.id)) { tracks.set(t.id, t); await db.put("tracks", t); }
     // songs added on another device still waiting for a file: hand them to this device's agent too
-    for (const p of playlists.values()) for (const it of p.items) if (it.m && !agent.jobFor(key(it.m.title, it.m.artist))) agent.want(it.m);
+    for (const p of playlists.values()) for (const it of p.items) if (it.m && !agent.jobFor(key(it.m.title, it.m.artist))) agent.want(it.m, { trigger: p.id === "fav" ? "fav" : "playlist" });
     for (const [id, t] of tracks) if (deleted[id] && deleted[id] >= (t.addedAt || 0)) await removeTrack(id, false);
     render();
   }
@@ -130,11 +135,14 @@ $("#fileIn").addEventListener("change", async (e) => {
   }
   lrcTarget = null;
   const lrcByName = new Map(); for (const f of lrcs) lrcByName.set(f.name.replace(/\.lrc$/i, "").toLowerCase(), f);
-  let n = 0;
+  let n = 0, dups = 0, added = 0;
   for (const f of audios) {
     toast(`Добавляю ${++n} из ${audios.length}…`, 60000);
     const tags = await readTags(f);
     const k = key(tags.title, tags.artist);
+    const len = await audioDuration(f);
+    // duplicate check: same song already on the device (same title + artist, length within 3 s)
+    if (findDuplicate(k, len, f.size)) { dups++; continue; }
     // a synced entry from another device waiting for its file?
     let t = [...tracks.values()].find((x) => x.source === "local" && !isDownloaded(x) && key(x.title, x.artist) === k);
     t ||= { id: "loc:" + uid(), source: "local", title: tags.title, artist: tags.artist, album: tags.album };
@@ -142,16 +150,29 @@ $("#fileIn").addEventListener("change", async (e) => {
     t.audio = f.slice(0, f.size, f.type || "audio/mpeg");
     t.size = f.size;
     if (tags.cover) t.cover = tags.cover;
-    t.duration = (await audioDuration(f)) || t.duration || 0;
+    t.duration = len || t.duration || 0;
     const l = lrcByName.get(f.name.replace(/\.[^.]+$/, "").toLowerCase());
     if (l) t.lrc = await l.text();
-    await saveTrack(t, false);
+    await saveTrack(t, false); added++;
   }
   await resolveMissing();
   push();
-  toast(audios.length === 1 ? "Трек добавлен" : `Добавлено треков: ${audios.length}`);
+  toast(dups ? `Добавлено: ${added}. Уже были в медиатеке, пропущено: ${dups}` : added === 1 ? "Трек добавлен" : `Добавлено треков: ${added}`, 4000);
   render();
 });
+// Same song already on the device: same title + artist with a length within 3 s,
+// or the very same file under another name (identical size and length).
+function findDuplicate(k, len, size) {
+  return [...tracks.values()].find((x) => isDownloaded(x) && (
+    (key(x.title, x.artist) === k && (!len || !x.duration || Math.abs(x.duration - len) <= 3)) ||
+    (size && sizeOf(x) === size && (!len || !x.duration || Math.abs(x.duration - len) <= 1)))) || null;
+}
+// Groups of tracks that are the same song (for the "Дубликаты" filter).
+function duplicateGroups() {
+  const by = new Map();
+  for (const t of tracks.values()) { const k = key(t.title, t.artist); (by.get(k) || by.set(k, []).get(k)).push(t); }
+  return [...by.values()].filter((g) => g.length > 1);
+}
 const pickFiles = () => $("#fileIn").click();
 
 // Fill playlist placeholders (from Spotify import) with tracks that now exist.
@@ -177,11 +198,11 @@ async function runDownloads() {
   while (dlQueue.length) {
     const t = dlQueue.shift();
     try {
-      const safe = (t.jamendoId || uid()) + ".mp3";
-      const res = await downloadAudio(t.download, safe, (p) => { downloads.set(t.id, p); paintProgress(t.id); });
+      const safe = "jm-" + (t.jamendoId || uid()) + ".mp3";
+      const res = await downloadAudio(t.download, safe, { kind: "mp3", onProgress: (got, total) => { downloads.set(t.id, total ? got / total : 0); paintProgress(t.id); } });
       const cur = tracks.get(t.id) || t;
-      Object.assign(cur, res); cur.size = res.audio?.size || res.size || 0;
-      if (!cur.cover && cur.coverUrl) { try { const r = await fetch(cur.coverUrl); if (r.ok) cur.cover = await r.blob(); } catch {} }
+      delete res.kind; Object.assign(cur, res);
+      if (!cur.cover && cur.coverUrl) { const b = await getImage(cur.coverUrl); if (b) cur.cover = b; }
       await saveTrack(cur);
     } catch (e) {
       toast(isIOS && !isNative ? "Браузер не дал скачать трек, но его можно слушать онлайн" : "Не удалось скачать: " + e.message);
@@ -194,14 +215,17 @@ function paintProgress(id) {
   for (const el of document.querySelectorAll(`[data-prog="${CSS.escape(id)}"]`)) el.textContent = Math.round((downloads.get(id) || 0) * 100) + "%";
 }
 
+// Deletes the audio file but keeps the entry (it stays playable online if it has a listening link).
 async function removeDownload(t) {
   if (t.file) await deleteFile(t.file);
-  delete t.audio; delete t.file; await saveTrack(t, false);
+  delete t.audio; delete t.file; delete t.size; await saveTrack(t, false);
+  agent.fileRemoved(key(t.title, t.artist), !!t.stream);
 }
 async function removeTrack(id, sync = true) {
   const t = tracks.get(id); if (!t) return;
   if (t.file) await deleteFile(t.file);
   tracks.delete(id); await db.del("tracks", id); coverURLs.delete(id);
+  agent.fileRemoved(key(t.title, t.artist), false);
   P.forget(id);
   for (const p of playlists.values()) if (p.items.some((i) => i.id === id)) { p.items = p.items.filter((i) => i.id !== id); await savePlaylist(p, false); }
   if (sync) { await markDeleted(id); push(); }
@@ -209,7 +233,7 @@ async function removeTrack(id, sync = true) {
 
 /* ---------------- views ---------------- */
 const ui = { tab: "home", view: null, song: null, plId: null, edit: false, libFilter: "all", libSort: "added", libQuery: "",
-  q: "", songs: [], free: [], searching: false, searchErr: "", top: null, openJob: null };
+  q: "", songs: [], free: [], searching: false, searchErr: "", top: null, openJob: null, agentTab: "now", agentFilter: "all" };
 const view = $("#view");
 let currentList = [];
 
@@ -221,10 +245,10 @@ function empty(title, text, btn = "") { return `<div class="empty"><div class="e
 function row(t, i, opts = {}) {
   const cur = P.state.track?.id === t.id;
   const dl = downloads.has(t.id);
-  const job = !t.id && opts.job;
+  const st = srcTag(t);
   const tags = [
-    t.source === "jamendo" || t.source === "ccmixter" ? `<span class="tag">CC</span>` : t.source === "archive" ? `<span class="tag">IA</span>` : t.source === "link" ? `<span class="tag">ссылка</span>` : "",
-    isDownloaded(t) ? "" : t.source === "local" ? `<span class="tag off">нет файла</span>` : `<span class="tag off">онлайн</span>`
+    st ? `<span class="tag">${esc(st)}</span>` : "",
+    isDownloaded(t) ? "" : t.stream ? `<span class="tag off">онлайн</span>` : `<span class="tag off">нет файла</span>`
   ].join("");
   const right = opts.free
     ? (isDownloaded(tracks.get(t.id) || t) ? `<span class="icon-btn on">${icon("check")}</span>`
@@ -271,13 +295,13 @@ function renderHome() {
   const rec = recent.map((id) => tracks.get(id)).filter(Boolean).slice(0, 12);
   const added = [...tracks.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 12);
   const pls = sortedPlaylists();
-  const active = agent.allJobs().filter((j) => ["waiting", "searching", "checking", "downloading"].includes(j.status));
+  const active = agent.allJobs().filter((j) => agent.ACTIVE.includes(j.status));
   currentList = [];
   view.innerHTML = `
-    ${!tracks.size ? `<div class="hero"><b>Твоя музыка, всегда с собой</b><p>Найди песню, добавь в избранное или плейлист, и AI-агент сам поищет файл, который разрешено скачать. А свои треки можно добавить прямо с телефона.</p>
+    ${!tracks.size ? `<div class="hero"><b>Твоя музыка, всегда с собой</b><p>Найди песню и добавь её в избранное или плейлист. Агент сам проверит пять источников, сверит метаданные и скачает файл, если автор это разрешает. Если не разрешает, сохранит ссылку для прослушивания.</p>
       <div class="btns" style="padding:0"><button class="btn" data-act="goSearch">${icon("search")}Найти песню</button><button class="btn ghost" data-act="add">${icon("plus")}Свои файлы</button></div></div>` : ""}
     ${active.length ? `<div class="sec"><h2>Агент работает</h2><button data-act="goAgent">Открыть</button></div>
-      <div class="hs">${active.slice(0, 8).map((j) => tile(j.cover, j.title, agent.STATUS[j.status] + (j.status === "downloading" ? " " + Math.round((j.progress || 0) * 100) + "%" : ""), `data-goagent="1"`)).join("")}</div>` : ""}
+      <div class="hs">${active.slice(0, 8).map((j) => tile(j.cover, j.title, jobLine(j), `data-goagent="1"`)).join("")}</div>` : ""}
     ${tasteBlock()}
     ${rec.length ? `<div class="sec"><h2>Недавно слушал</h2></div><div class="hs">${rec.map((t, i) => tile(cover(t), t.title, t.artist, `data-recent="${i}"`)).join("")}</div>` : ""}
     <div class="sec"><h2>Плейлисты</h2><button data-act="newPl">+ Новый</button></div>
@@ -329,18 +353,22 @@ function renderSong() {
   const fav = playlists.get("fav").items.some((i) => (i.id && i.id === owned?.id) || (i.m && agent.jobKey(i.m.title, i.m.artist) === k));
   const prev = $("#previewAudio");
   const playingPrev = !prev.paused && prev.dataset.src === s.preview;
+  const canSearch = !owned || !isDownloaded(owned);
   view.innerHTML = `
     <div class="song"><img src="${esc(s.cover || PH)}" alt=""><b>${esc(s.title)}</b>
       <div class="sub">${esc(s.artist)}</div>
       <div class="sub">${[s.album, s.year, s.genre, s.duration ? fmt(s.duration) : ""].filter(Boolean).map(esc).join(" · ")}</div>
+      ${owned ? `<div class="sub" style="margin-top:6px">${isDownloaded(owned) ? `<span class="tag ok">на устройстве</span>` : `<span class="tag off">ссылка для прослушивания</span>`}${srcTag(owned) ? `<span class="tag">${esc(srcTag(owned))}</span>` : ""}</div>` : ""}
       <div class="btns">
         ${owned ? `<button class="btn" data-act="songPlay">${icon("play")}Слушать</button>` : ""}
         ${s.preview ? `<button class="btn ${owned ? "ghost" : ""}" data-act="preview">${icon(playingPrev ? "pause" : "play")}${playingPrev ? "Пауза" : "30 секунд"}</button>` : ""}
-        <button class="btn ghost" data-act="songFav" style="${fav ? "color:var(--ember)" : ""}">${icon("heart")}${fav ? "В избранном" : "В избранное"}</button>
+        <button class="btn ghost${fav ? " acc-ink" : ""}" data-act="songFav">${icon("heart")}${fav ? "В избранном" : "В избранное"}</button>
         <button class="btn ghost" data-act="songPl">${icon("list")}В плейлист</button>
-        ${owned ? "" : `<a class="btn ghost" href="${esc(agent.bandcampUrl(s))}" target="_blank" rel="noopener">Bandcamp</a><button class="btn ghost" data-act="songLink">${icon("dl")}По ссылке</button>`}
+        ${canSearch && (!j || !agent.ACTIVE.includes(j.status)) ? `<button class="btn ghost" data-act="songAgent">${icon("spark")}Найти файл</button>` : ""}
+        ${canSearch ? `<button class="btn ghost" data-act="songLink">${icon("dl")}По ссылке</button>` : ""}
       </div></div>
-    ${j ? jobCard(j, true) : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист. Агент поищет её там, где автор разрешил скачивание, и сохранит на телефон. Если такого источника нет, песню можно купить или добавить своим файлом.</p></div>`}`;
+    ${j ? (j.status === "running" ? livePanel(j) : jobCard(j, true))
+      : owned ? "" : `<div class="panel"><b>Как это работает</b><p>Добавь песню в избранное или плейлист, и поиск файла запустится сам. Агент проверит Jamendo, Audius, Internet Archive, Wikimedia Commons и ccMixter, сверит название, исполнителя и длительность и скачает файл, только если автор или лицензия это разрешают. Если скачать нельзя, он сохранит ссылку для прослушивания.</p></div>`}`;
 }
 
 /* library */
@@ -351,16 +379,19 @@ function libraryList() {
     : f === "recentPlay" ? recent.map((id) => tracks.get(id)).filter(Boolean)
     : [...tracks.values()];
   if (f === "dl") list = list.filter(isDownloaded);
+  if (f === "online") list = list.filter((t) => !isDownloaded(t) && t.stream);
+  if (f === "dups") list = duplicateGroups().flat();
   if (q) list = list.filter((t) => norm(t.title + t.artist + t.album).includes(q));
   const by = ui.libSort;
+  if (f === "dups") return list; // keep each group together
   if (f !== "recentPlay" && f !== "fav" || by !== "added") list = [...list].sort(
     by === "title" ? (a, b) => a.title.localeCompare(b.title, "ru") : by === "artist" ? (a, b) => (a.artist + a.title).localeCompare(b.artist + b.title, "ru")
-      : by === "size" ? (a, b) => sizeOf(b) - sizeOf(a) : (a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+      : by === "size" ? (a, b) => sizeOf(b) - sizeOf(a) : by === "duration" ? (a, b) => (b.duration || 0) - (a.duration || 0) : (a, b) => (b.addedAt || 0) - (a.addedAt || 0));
   return list;
 }
 function renderLibrary() {
   setHeader("Медиатека");
-  const chips = [["all", "Все"], ["fav", "Избранное"], ["pl", "Плейлисты"], ["recentAdd", "Недавно добавленные"], ["recentPlay", "Недавно слушал"], ["dl", "Скачанные"]]
+  const chips = [["all", "Все"], ["fav", "Избранное"], ["pl", "Плейлисты"], ["recentAdd", "Недавно добавленные"], ["recentPlay", "Недавно слушал"], ["dl", "На устройстве"], ["online", "Только онлайн"], ["dups", "Дубликаты"]]
     .map(([k, l]) => `<button class="chip${ui.libFilter === k ? " on" : ""}" data-filter="${k}">${l}</button>`).join("");
   if (ui.libFilter === "pl") {
     currentList = [];
@@ -375,14 +406,15 @@ function renderLibrary() {
   view.innerHTML = `
     <div class="field">${icon("search")}<input id="libQ" placeholder="Искать в медиатеке" value="${esc(ui.libQuery)}"></div>
     <div class="chips">${chips}</div>
-    <div class="stat"><div><b>${tracks.size}</b><span>${plural(tracks.size)}</span></div><div><b>${dlN}</b><span>на телефоне</span></div><div><b>${mb(total)}</b><span>занято</span></div></div>
+    <div class="stat"><div><b>${tracks.size}</b><span>${plural(tracks.size)}</span></div><div><b>${dlN}</b><span>на устройстве</span></div><div><b>${[...tracks.values()].filter((t) => !isDownloaded(t) && t.stream).length}</b><span>онлайн</span></div><div><b>${mb(total)}</b><span>занято</span></div></div>
     <div class="btns" style="margin-bottom:6px;align-items:center">
       <button class="btn" data-act="add">${icon("plus")}Файлы</button>
       <button class="btn ghost" data-act="linkNew">${icon("dl")}Ссылка</button>
       ${list.length ? `<button class="btn ghost" data-act="shuffleAll">${icon("shuffle")}</button>` : ""}
-      <select class="select" id="libSort" aria-label="Сортировка">${[["added", "Сначала новые"], ["title", "По названию"], ["artist", "По исполнителю"], ["size", "По размеру"]].map(([k, l]) => `<option value="${k}"${ui.libSort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
+      <select class="select" id="libSort" aria-label="Сортировка">${[["added", "Сначала новые"], ["title", "По названию"], ["artist", "По исполнителю"], ["duration", "По длительности"], ["size", "По размеру"]].map(([k, l]) => `<option value="${k}"${ui.libSort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
     </div>
     ${list.length ? `<ul class="list">${list.map((t, i) => row(t, i, { size: true })).join("")}</ul>`
+      : ui.libFilter === "dups" ? empty("Дубликатов нет", "Одинаковых песен в медиатеке не найдено")
       : tracks.size ? empty("Здесь пусто", "Попробуй другой фильтр или запрос")
       : empty("Медиатека пока пустая", "Добавь свои файлы или найди песню во вкладке «Поиск»")}`;
   const qi = $("#libQ");
@@ -432,35 +464,123 @@ function renderPlaylist() {
       : empty("Плейлист пустой", "Найди песни во вкладке «Поиск» и добавь сюда")}`;
 }
 
-/* agent page */
+/* AI Search page */
+const clock = (ms) => { ms = Math.max(0, ms); const s = ms / 1000; return s < 60 ? s.toFixed(1) + " с" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
+const elapsed = (j) => (j.startedAt ? (j.finishedAt || Date.now()) - j.startedAt : 0);
+const ago = (t) => { const d = (Date.now() - t) / 1000; return d < 60 ? "только что" : d < 3600 ? Math.floor(d / 60) + " мин назад" : d < 86400 ? Math.floor(d / 3600) + " ч назад" : new Date(t).toLocaleDateString("ru", { day: "numeric", month: "short" }); };
+const TRIGGER = { fav: "из избранного", playlist: "из плейлиста", import: "из импорта", manual: "вручную", link: "по ссылке" };
+function jobLine(j) {
+  if (j.status === "running") {
+    const st = agent.STAGES.find((x) => x.id === j.stage);
+    return j.stage === "download" ? `Скачивание ${Math.round((j.progress || 0) * 100)}%` : st ? st.ru : agent.STATUS.running;
+  }
+  return agent.STATUS[j.status] || j.status;
+}
+function stageState(j, id) {
+  const ids = agent.STAGES.map((x) => x.id), at = ids.indexOf(j.stage), me = ids.indexOf(id);
+  if (j.status === "completed") return "done";
+  if (j.status === "running") return me < at ? "done" : me === at ? "now" : "todo";
+  if (at < 0) return "todo";
+  if (me < at) return "done";
+  if (me === at) return j.status === "linked" ? "warn" : j.status === "cancelled" ? "stop" : "fail";
+  return "todo";
+}
+function stageList(j) {
+  return `<ol class="stages">${agent.STAGES.map((s) => {
+    const st = stageState(j, s.id);
+    const dl = s.id === "download" && (st === "now" || (st === "done" && j.size));
+    return `<li class="${st}"><i></i><div><b>${s.label}</b><span>${s.id === "download" && st === "now" && j.source ? esc(j.source) : s.ru}</span>
+      ${dl ? `<div class="bar big"><i data-live="bar" style="width:${Math.round((j.progress || 0) * 100)}%"></i></div><span class="nums" data-live="bytes">${bytesLine(j)}</span>` : ""}</div></li>`;
+  }).join("")}</ol>`;
+}
+const bytesLine = (j) => `${Math.round((j.progress || 0) * 100)}% · ${mb(j.bytes || 0)}${j.total ? " из " + mb(j.total) : ""}`;
+function livePanel(j) {
+  const tail = j.steps.slice(-5);
+  return `<div class="live" data-livejob="${esc(j.id)}">
+    <div class="live-h">
+      <div class="orb"><img src="${esc(j.cover || PH)}" alt=""><i></i></div>
+      <div class="tx"><b>${esc(j.title)}</b><span>${esc(j.artist)}</span>
+        <div class="live-meta">
+          <span class="lm"><small>Источник</small><b data-live="source">${esc(j.source || "—")}</b></span>
+          <span class="lm"><small>Время</small><b data-live="time">${clock(elapsed(j))}</b></span>
+          <span class="lm"><small>Файл</small><b data-live="size">${j.size ? mb(j.size) : "—"}</b></span>
+        </div></div>
+    </div>
+    ${stageList(j)}
+    <ul class="log">${tail.map((s) => `<li class="${s.kind}">${esc(s.text)}</li>`).join("")}</ul>
+    <div class="job-acts"><button class="mini-btn" data-jcancel="${esc(j.id)}">${icon("x")}Отменить</button>${j.trigger ? `<span class="sub" style="align-self:center">Запуск ${TRIGGER[j.trigger] || ""}</span>` : ""}</div>
+  </div>`;
+}
+function stageDots(j) {
+  return `<div class="dots">${agent.STAGES.map((s) => `<i class="${stageState(j, s.id)}" title="${esc(s.label)}"></i>`).join("")}</div>`;
+}
 function jobCard(j, open) {
   const exp = open || ui.openJob === j.id;
   const tr = j.trackId && tracks.get(j.trackId);
-  return `<div class="job" data-job="${esc(j.id)}">
+  const failed = ["notfound", "error", "cancelled"].includes(j.status);
+  const meta = [j.origin, j.format, j.size ? mb(j.size) : "", j.startedAt ? clock(elapsed(j)) : "", j.attempts > 1 ? "попыток: " + j.attempts : ""].filter(Boolean).map(esc).join(" · ");
+  return `<div class="job ${j.status}" data-job="${esc(j.id)}">
     <div class="job-h" data-jobtoggle="${esc(j.id)}"><img src="${esc(j.cover || PH)}" alt="" loading="lazy">
-      <div class="tx"><b>${esc(j.title)}</b><span>${esc(j.artist)}</span></div><span class="st ${j.status}">${agent.STATUS[j.status]}</span></div>
-    ${j.status === "downloading" ? `<div class="bar"><i style="width:${Math.round((j.progress || 0) * 100)}%"></i></div>` : ""}
+      <div class="tx"><b>${esc(j.title)}</b><span>${esc(j.artist)}</span></div><span class="st ${j.status}">${jobLine(j)}</span></div>
+    ${j.startedAt && j.status !== "queued" && j.status !== "offline" ? stageDots(j) : ""}
+    ${meta ? `<div class="job-meta">${meta}</div>` : ""}
     ${exp ? `<ul class="log">${j.steps.map((s) => `<li class="${s.kind}">${esc(s.text)}</li>`).join("")}</ul>` : ""}
+    ${(j.status === "notfound" || j.status === "linked" || j.status === "error") && j.links?.length ? `<div class="links"><span class="sub">Послушать или купить:</span>${j.links.map((l) => `<a class="mini-btn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join("")}</div>` : ""}
     <div class="job-acts">
-      ${j.status === "completed" && tr ? `<button class="mini-btn acc" data-jplay="${esc(j.id)}">${icon("play")}Слушать</button>` : ""}
-      ${["notfound", "error"].includes(j.status) ? `<button class="mini-btn" data-jretry="${esc(j.id)}">${icon("retry")}Повторить</button>` : ""}
-      ${["notfound", "error"].includes(j.status) ? `<a class="mini-btn acc" href="${esc(agent.bandcampUrl(j))}" target="_blank" rel="noopener">Bandcamp</a>` : ""}
-      ${["notfound", "error"].includes(j.status) ? `<button class="mini-btn" data-jlink="${esc(j.id)}">По ссылке</button>` : ""}
-      ${j.status === "notfound" && j.buy ? `<a class="mini-btn" href="${esc(j.buy)}" target="_blank" rel="noopener">iTunes</a>` : ""}
-      ${j.status === "notfound" ? `<button class="mini-btn" data-act="add">${icon("plus")}Свой файл</button>` : ""}
-      ${!exp ? `<button class="mini-btn" data-jobtoggle="${esc(j.id)}">Шаги</button>` : ""}
-      ${["completed", "notfound", "error", "waiting"].includes(j.status) ? `<button class="mini-btn" data-jdel="${esc(j.id)}">${icon("x")}</button>` : ""}
+      ${tr && playable(tr) ? `<button class="mini-btn acc" data-jplay="${esc(j.id)}">${icon("play")}Слушать${isDownloaded(tr) ? "" : " онлайн"}</button>` : ""}
+      ${failed || j.status === "linked" ? `<button class="mini-btn" data-jretry="${esc(j.id)}">${icon("retry")}Повторить поиск</button>` : ""}
+      ${failed ? `<button class="mini-btn" data-jlink="${esc(j.id)}">${icon("dl")}По ссылке</button><button class="mini-btn" data-act="add">${icon("plus")}Свой файл</button>` : ""}
+      ${j.status === "queued" || j.status === "offline" ? `<button class="mini-btn" data-jcancel="${esc(j.id)}">${icon("x")}Отменить</button>` : ""}
+      ${!open ? `<button class="mini-btn" data-jobtoggle="${esc(j.id)}">${exp ? "Скрыть шаги" : "Шаги"}</button>` : ""}
+      ${!agent.ACTIVE.includes(j.status) && !open ? `<button class="mini-btn" data-jdel="${esc(j.id)}" aria-label="Убрать из списка">${icon("x")}</button>` : ""}
     </div></div>`;
 }
 function renderAgent() {
   setHeader("AI Поиск");
-  const js = agent.allJobs();
-  const n = (s) => js.filter((j) => s.includes(j.status)).length;
-  view.innerHTML = `
-    <div class="stat"><div><b>${n(["waiting", "searching", "checking", "downloading"])}</b><span>в работе</span></div><div><b>${n(["completed"])}</b><span>скачано</span></div><div><b>${n(["notfound", "error"])}</b><span>не найдено</span></div></div>
-    <p class="pad sub" style="margin:0 0 12px">Агент ищет каждую песню из избранного и плейлистов: сначала даёт кнопку поиска на Bandcamp, потом сам проверяет Jamendo, Internet Archive и ccMixter, сверяет название, исполнителя и длительность, проверяет лицензию и скачивает только то, что разрешено. Сервисы с защитой вроде Spotify он не трогает.</p>
-    ${js.length ? js.map((j) => jobCard(j)).join("") + (n(["completed"]) ? `<div class="btns" style="justify-content:center"><button class="btn ghost" data-act="clearJobs">Убрать готовые</button></div>` : "")
-      : empty("Пока пусто", "Найди песню во вкладке «Поиск» и добавь её в избранное или плейлист", `<button class="btn" data-act="goSearch">${icon("search")}К поиску</button>`)}`;
+  const js = agent.allJobs(), cur = agent.current();
+  const n = (st) => js.filter((j) => st.includes(j.status)).length;
+  const seg = `<div class="chips">${[["now", "Задачи"], ["hist", "История"]].map(([k, l]) => `<button class="chip${ui.agentTab === k ? " on" : ""}" data-agenttab="${k}">${l}</button>`).join("")}</div>`;
+  const stats = `<div class="stat"><div><b>${n(agent.ACTIVE)}</b><span>в работе</span></div><div><b>${n(["completed"])}</b><span>скачано</span></div><div><b>${n(["linked"])}</b><span>онлайн</span></div><div><b>${n(["notfound", "error"])}</b><span>не найдено</span></div></div>`;
+  const form = `<form class="field" id="agentForm">${icon("search")}<input id="agentQ" type="search" enterkeyhint="search" placeholder="Название песни или исполнитель"></form>`;
+  if (ui.agentTab === "hist") {
+    const h = agent.history();
+    view.innerHTML = form + seg + (h.length ? `<ul class="list hist">${h.map((x) => `<li class="row"><img class="cov" src="${esc(x.cover || PH)}" alt="" loading="lazy">
+        <div class="tx"><b>${esc(x.title)}</b><span>${esc(x.artist)} · ${[x.origin, x.format, x.size ? mb(x.size) : "", clock(x.ended - x.started), x.found ? "файлов " + x.found : ""].filter(Boolean).map(esc).join(" · ")}</span>
+        <span class="note">${esc(x.note || "")}</span></div>
+        <div class="hist-r"><span class="st ${x.status}">${agent.STATUS[x.status] || x.status}</span><small>${ago(x.ended)}</small></div></li>`).join("")}</ul>
+        <div class="btns" style="justify-content:center;margin-top:10px"><button class="btn ghost" data-act="clearHist">Очистить историю</button></div>`
+      : empty("Истории пока нет", "Здесь появится каждый запуск агента: что искал, где нашёл, сколько времени и места заняло"));
+    return bindAgentForm();
+  }
+  const queue = js.filter((j) => (j.status === "queued" || j.status === "offline") && j !== cur).sort((a, b) => (a.queuedAt || 0) - (b.queuedAt || 0));
+  const filt = ui.agentFilter;
+  const done = js.filter((j) => !agent.ACTIVE.includes(j.status) && (filt === "all" || (filt === "fail" ? ["notfound", "error", "cancelled"].includes(j.status) : j.status === filt)))
+    .sort((a, b) => (b.finishedAt || b.updated || 0) - (a.finishedAt || a.updated || 0));
+  const offline = !navigator.onLine;
+  view.innerHTML = form + seg + stats + `
+    ${offline ? `<div class="panel warn"><b>Нет интернета</b><p>Очередь ждёт сеть. Когда интернет появится, агент продолжит сам и повторит поиск песен, которые не нашлись.</p></div>` : ""}
+    ${cur ? livePanel(cur) : `<div class="live idle"><div class="live-h"><div class="orb idle"><i></i></div><div class="tx"><b>${queue.length ? "Ждёт сеть" : "Агент свободен"}</b>
+      <span>${queue.length ? "Задачи в очереди начнутся, когда появится интернет" : "Добавь песню в избранное или плейлист, и поиск файла начнётся сам"}</span></div></div></div>`}
+    ${queue.length ? `<div class="sec"><h2>Очередь · ${queue.length}</h2></div>${queue.map((j) => `<div class="qrow"><img src="${esc(j.cover || PH)}" alt=""><div class="tx"><b>${esc(j.title)}</b><span>${esc(j.artist)}${j.trigger ? " · " + (TRIGGER[j.trigger] || "") : ""}</span></div><span class="st ${j.status}">${agent.STATUS[j.status]}</span><button class="icon-btn" data-jcancel="${esc(j.id)}" aria-label="Отменить">${icon("x")}</button></div>`).join("")}` : ""}
+    <div class="sec"><h2>Результаты</h2>${n(["notfound", "error", "cancelled"]) ? `<button data-act="retryFailed">${icon("retry")} Повторить ненайденные</button>` : ""}</div>
+    <div class="chips">${[["all", "Все"], ["completed", "Скачано"], ["linked", "Онлайн"], ["fail", "Не найдено"]].map(([k, l]) => `<button class="chip${filt === k ? " on" : ""}" data-agentfilter="${k}">${l}</button>`).join("")}</div>
+    ${done.length ? done.map((j) => jobCard(j)).join("") + (n(["completed", "cancelled"]) ? `<div class="btns" style="justify-content:center"><button class="btn ghost" data-act="clearJobs">Убрать готовые</button></div>` : "")
+      : empty("Пока пусто", js.length ? "В этом фильтре задач нет" : "Найди песню и добавь её в избранное или плейлист. Агент сразу начнёт искать файл", js.length ? "" : `<button class="btn" data-act="goSearch">${icon("search")}К поиску</button>`)}
+    <p class="pad sub" style="margin-top:18px">Агент ищет в Jamendo, Audius, Internet Archive, Wikimedia Commons и ccMixter${isNative ? "" : " (ccMixter работает только в Android-приложении: его сервер не принимает запросы из браузера)"}. Скачивает только файлы, которые автор или лицензия разрешают скачивать. Платные и закрытые файлы не трогает, защиту не обходит. Если скачать нельзя, сохраняет ссылку для прослушивания.</p>`;
+  bindAgentForm();
+}
+function bindAgentForm() {
+  $("#agentForm").onsubmit = (e) => { e.preventDefault(); const q = $("#agentQ").value.trim(); if (!q) return; ui.q = q; go("search"); doSearch(); };
+}
+// Updates the running job's numbers in place, so the page does not flicker while a file downloads.
+function paintLive(j) {
+  const box = document.querySelector(`[data-livejob="${CSS.escape(j.id)}"]`);
+  if (!box) return false;
+  const set = (k, v) => { const el = box.querySelector(`[data-live="${k}"]`); if (el && el.textContent !== v) el.textContent = v; };
+  set("source", j.source || "—"); set("time", clock(elapsed(j))); set("size", j.size ? mb(j.size) : "—");
+  const bar = box.querySelector('[data-live="bar"]'); if (bar) bar.style.width = Math.round((j.progress || 0) * 100) + "%";
+  set("bytes", bytesLine(j));
+  return true;
 }
 
 /* settings */
@@ -490,11 +610,11 @@ async function renderSettings() {
       <div class="kv"><span>Занято места</span><b>${mb(used)}</b></div>
     </div>
     <div class="panel"><b>Перенос плейлиста из Spotify</b>
-      <p>Открой exportify.app, войди через Spotify и скачай плейлист в CSV. Потом в Медиатеке → Плейлисты нажми «Из Spotify (CSV)». Треки, которых у тебя нет, получит агент.</p></div>
+      <p>Открой exportify.app, войди через Spotify и скачай плейлист в CSV. Потом в Медиатеке → Плейлисты нажми «Из Spotify (CSV)». Для треков, которых у тебя нет, агент сам запустит поиск.</p></div>
     <div class="panel"><b>Откуда музыка</b>
-      <p>Поиск и обложки берутся из каталога iTunes. Скачиваются только файлы со свободной лицензией (Jamendo, Internet Archive) и твои собственные. Тексты песен приходят из LRCLIB. Рекламы нет.</p>
+      <p>Поиск, обложки и эталонная длительность берутся из каталога iTunes (запасной источник — MusicBrainz). Агент скачивает только то, что разрешил автор или лицензия: Jamendo, Audius, Internet Archive, Wikimedia Commons, ccMixter${isNative ? "" : " (ccMixter — только в Android-приложении)"}. Если скачать нельзя, сохраняется ссылка для прослушивания. Файлы хранятся ${isNative ? "в памяти телефона" : "в хранилище браузера (IndexedDB)"}. Тексты песен приходят из LRCLIB. Рекламы нет.</p>
       ${!isNative && isIOS ? `<p>На iPhone: «Поделиться» → «На экран Домой», и Ember будет запускаться как приложение.</p>` : ""}</div>
-    <p class="pad sub" style="text-align:center">Ember 2.0</p>`;
+    <p class="pad sub" style="text-align:center">Ember 3.0</p>`;
   $("#autoplay").onchange = (e) => taste.setAutoplay(e.target.checked);
   $("#country").onchange = (e) => { C.setCountry(e.target.value); ui.top = null; ui.songs = []; toast("Страна изменена"); };
 }
@@ -515,7 +635,7 @@ function go(tab) {
   view.scrollTop = 0; render();
 }
 function open(v, extra = {}) { Object.assign(ui, extra, { view: v }); view.scrollTop = 0; render(); }
-function paintAgentDot() { $("#agentDot").hidden = !agent.allJobs().some((j) => ["searching", "checking", "downloading"].includes(j.status)); }
+function paintAgentDot() { $("#agentDot").hidden = !agent.current(); }
 
 /* ---------------- events ---------------- */
 $("#tabs").onclick = (e) => {
@@ -536,7 +656,10 @@ async function addSong(s, playlistId) {
   const item = owned ? { id: owned.id } : { m: { title: s.title, artist: s.artist, album: s.album, duration: s.duration, cover: s.cover, buy: s.buy, genre: s.genre } };
   if (playlistId === "fav") p.items.unshift(item); else p.items.push(item);
   await savePlaylist(p);
-  if (!owned) { agent.want(s); toast("Добавлено. Агент начал поиск"); } else toast("Добавлено в «" + p.name + "»");
+  if (!owned || !isDownloaded(owned)) {
+    const j = await agent.want(s, { trigger: playlistId === "fav" ? "fav" : "playlist" });
+    toast(j.status === "linked" ? "Добавлено. Скачать нельзя, сохранена ссылка для прослушивания" : agent.ACTIVE.includes(j.status) ? "Добавлено. Агент ищет файл" : "Добавлено в «" + p.name + "»");
+  } else toast("Добавлено в «" + p.name + "»");
   render();
 }
 function pickPlaylist(onPick) {
@@ -549,7 +672,7 @@ function pickPlaylist(onPick) {
 }
 
 view.addEventListener("click", async (e) => {
-  const d = e.target.closest("[data-act],[data-filter],[data-pl],[data-dl],[data-add],[data-more],[data-song],[data-top],[data-recent],[data-added],[data-goagent],[data-jobtoggle],[data-jretry],[data-jdel],[data-jplay],[data-jlink],[data-theme],[data-up],[data-down],[data-rm],.row");
+  const d = e.target.closest("[data-act],[data-filter],[data-pl],[data-dl],[data-add],[data-more],[data-song],[data-top],[data-recent],[data-added],[data-goagent],[data-jobtoggle],[data-jretry],[data-jdel],[data-jplay],[data-jlink],[data-jcancel],[data-agenttab],[data-agentfilter],[data-theme],[data-up],[data-down],[data-rm],.row");
   if (!d) return;
   const ds = d.dataset;
   if (ds.filter) { ui.libFilter = ds.filter; return renderLibrary(); }
@@ -560,7 +683,10 @@ view.addEventListener("click", async (e) => {
   if (ds.added != null) { const l = [...tracks.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 12); return playFrom(l, +ds.added); }
   if (ds.goagent) return go("agent");
   if (ds.jobtoggle) { ui.openJob = ui.openJob === ds.jobtoggle ? null : ds.jobtoggle; return render(); }
-  if (ds.jretry) return agent.retry(ds.jretry);
+  if (ds.jretry) { agent.retry(ds.jretry); ui.openJob = null; return; }
+  if (ds.jcancel) return agent.cancel(ds.jcancel);
+  if (ds.agenttab) { ui.agentTab = ds.agenttab; return renderAgent(); }
+  if (ds.agentfilter) { ui.agentFilter = ds.agentfilter; return renderAgent(); }
   if (ds.jdel) return agent.remove(ds.jdel);
   if (ds.jlink) return linkFor(agent.jobFor(ds.jlink));
   if (ds.jplay) { const j = agent.jobFor(ds.jplay); const t = tracks.get(j.trackId); return t && P.playList([t], 0); }
@@ -608,6 +734,9 @@ const actions = {
     stopPreview(); P.playList(r, 0);
   },
   clearJobs: () => agent.clearFinished(),
+  clearHist: () => { agent.clearHistory(); toast("История очищена"); },
+  retryFailed: () => { agent.retryFailed(); toast("Повторяю поиск"); },
+  songAgent: async () => { await agent.want(ui.song, { trigger: "manual" }); render(); },
   shuffleAll: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
   newPl: async () => { const n = await ask("Новый плейлист", "", "Название"); if (n) { const p = { id: "pl:" + uid(), name: n, items: [] }; await savePlaylist(p); open("playlist", { plId: p.id }); } },
   csv: () => $("#csvIn").click(),
@@ -629,7 +758,7 @@ const actions = {
   plPlay: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(false); paintModes(); P.playList(l, 0); },
   plShuffle: () => { const l = currentList.filter(playable); if (!l.length) return; P.setShuffle(true); paintModes(); P.playList(l, (Math.random() * l.length) | 0); },
   plDl: () => currentList.filter((t) => t.source === "jamendo" && t.download && !isDownloaded(t)).forEach(queueDownload),
-  plAgent: () => { currentList.filter((t) => t.missing).forEach((t) => { const j = agent.jobFor(agent.jobKey(t.title, t.artist)); if (!j || ["notfound", "error"].includes(j.status)) agent.want(t.want); }); toast("Агент ищет недостающие треки"); go("agent"); },
+  plAgent: async () => { for (const t of currentList.filter((x) => x.missing)) await agent.want(t.want, { trigger: "manual" }); toast("Агент ищет недостающие треки"); go("agent"); },
   plEdit: () => { ui.edit = !ui.edit; renderPlaylist(); },
   plMore: () => {
     const p = playlists.get(ui.plId);
@@ -685,14 +814,13 @@ function trackMenu(t) {
   if (t.missing) {
     const m = t.want, j = agent.jobFor(agent.jobKey(m.title, m.artist));
     return sheet(`<h3>${esc(m.title)}<div class="sub" style="font-weight:400">${esc(m.artist)}${j ? " · " + agent.STATUS[j.status] : ""}</div></h3>
-      <button class="opt" data-act="agent">${icon("spark")}${j && !["notfound", "error"].includes(j.status) ? "Открыть в AI Поиске" : "Поручить агенту"}</button>
-      <a class="opt" href="${esc(agent.bandcampUrl(m))}" target="_blank" rel="noopener">${icon("search")}Найти на Bandcamp</a>
+      <button class="opt" data-act="agent">${icon("spark")}${j && agent.ACTIVE.includes(j.status) ? "Открыть в AI Поиске" : "Искать файл ещё раз"}</button>
       <button class="opt" data-act="link">${icon("dl")}Добавить по ссылке</button>
       <button class="opt" data-act="add">${icon("plus")}Добавить свой файл</button>
       ${m.buy ? `<a class="opt" href="${esc(m.buy)}" target="_blank" rel="noopener">Купить в iTunes</a>` : ""}
       ${ui.view === "playlist" ? `<button class="opt danger" data-act="rm">Убрать из плейлиста</button>` : ""}`,
     async (act) => {
-      if (act === "agent") { if (!j || ["notfound", "error"].includes(j.status)) agent.want(m); ui.openJob = agent.jobKey(m.title, m.artist); go("agent"); }
+      if (act === "agent") { if (!j || !agent.ACTIVE.includes(j.status)) await agent.want(m, { trigger: "manual" }); ui.openJob = agent.jobKey(m.title, m.artist); go("agent"); }
       if (act === "add") pickFiles();
       if (act === "link") setTimeout(() => linkFor(m), 50);
       if (act === "rm") { const p = playlists.get(ui.plId); p.items = p.items.filter((i) => !(i.m && i.m.title === m.title && i.m.artist === m.artist)); await savePlaylist(p); render(); }
@@ -705,7 +833,8 @@ function trackMenu(t) {
     <button class="opt" data-act="pl">${icon("list")}В плейлист…</button>
     ${!inLib ? `<button class="opt" data-act="lib">${icon("plus")}В медиатеку</button>` : ""}
     ${t.source === "jamendo" && t.download && !isDownloaded(inLib || t) ? `<button class="opt" data-act="dl">${icon("dl")}Скачать на телефон</button>` : ""}
-    ${inLib && inLib.source === "jamendo" && isDownloaded(inLib) ? `<button class="opt" data-act="undl">Удалить загрузку (останется онлайн)</button>` : ""}
+    ${inLib && !isDownloaded(inLib) && inLib.source !== "local" ? `<button class="opt" data-act="agent">${icon("spark")}Искать файл для скачивания</button>` : ""}
+    ${inLib && isDownloaded(inLib) && inLib.source !== "local" ? `<button class="opt" data-act="undl">${inLib.stream ? "Удалить файл (останется ссылка онлайн)" : "Удалить файл с устройства"}</button>` : ""}
     ${inLib ? `<button class="opt" data-act="lrc">Добавить текст (.lrc)</button>` : ""}
     ${t.page ? `<a class="opt" href="${esc(t.page)}" target="_blank" rel="noopener">Страница источника</a>` : ""}
     ${ui.view === "playlist" ? `<button class="opt danger" data-act="rmpl">Убрать из плейлиста</button>` : ""}
@@ -716,24 +845,33 @@ function trackMenu(t) {
     if (act === "fav") { await ensure(); await toggleFav(t.id); }
     if (act === "lib") { await ensure(); toast("Добавлено в медиатеку"); render(); }
     if (act === "dl") queueDownload(await ensure());
-    if (act === "undl") { await removeDownload(inLib); render(); toast("Загрузка удалена"); }
+    if (act === "undl") { await removeDownload(inLib); render(); toast("Файл удалён"); }
+    if (act === "agent") { await agent.want(inLib, { trigger: "manual" }); ui.openJob = key(inLib.title, inLib.artist); go("agent"); }
     if (act === "lrc") { lrcTarget = t.id; const fi = $("#fileIn"); fi.accept = ".lrc,text/plain"; fi.click(); setTimeout(() => (fi.accept = "audio/*,.mp3,.m4a,.flac,.ogg,.wav,.opus,.lrc"), 500); }
     if (act === "rmpl") { const p = playlists.get(ui.plId); p.items = p.items.filter((i) => i.id !== t.id); await savePlaylist(p); render(); }
     if (act === "rm") { await removeTrack(t.id); render(); toast("Удалено"); }
     if (act === "pl") setTimeout(() => pickPlaylist(async (pid) => {
       await ensure(); const p = playlists.get(pid);
       if (p.items.some((i) => i.id === t.id)) return toast("Уже есть в плейлисте");
-      p.items.push({ id: t.id }); await savePlaylist(p); toast("Добавлено в «" + p.name + "»"); render();
+      p.items.push({ id: t.id }); await savePlaylist(p);
+      toast("Добавлено в «" + p.name + "»" + (wantFile(tracks.get(t.id), "playlist") ? ". Агент ищет файл" : "")); render();
     }), 50);
   });
 }
 
+// A library track without a file (online only) added to favourites or a playlist: the agent looks for a file.
+function wantFile(t, trigger) {
+  if (!t || isDownloaded(t) || t.source === "local") return false;
+  agent.want(t, { trigger });
+  return true;
+}
 async function toggleFav(id) {
   const f = playlists.get("fav");
   const has = f.items.some((i) => i.id === id);
   f.items = has ? f.items.filter((i) => i.id !== id) : [{ id }, ...f.items];
-  await savePlaylist(f); paintFav(); toast(has ? "Убрано из избранного" : "Добавлено в избранное");
-  if (ui.tab === "playlists") render();
+  await savePlaylist(f); paintFav();
+  toast(has ? "Убрано из избранного" : wantFile(tracks.get(id), "fav") ? "Добавлено в избранное. Агент ищет файл" : "Добавлено в избранное");
+  if (ui.tab === "library" || ui.view === "playlist" || ui.view === "song") render();
 }
 
 /* ---------------- Spotify CSV import ---------------- */
@@ -770,7 +908,7 @@ $("#csvIn").addEventListener("change", async (e) => {
       const m = await J.findMatch(en.title, en.artist);
       if (m) { if (!tracks.has(m.id)) await saveTrack(m, false); id = m.id; jm++; }
     }
-    if (id) { found++; items.push({ id }); } else { items.push({ m: en }); agent.want(en); }
+    if (id) { found++; items.push({ id }); } else { items.push({ m: en }); agent.want(en, { trigger: "import" }); }
   }
   const p = { id: "pl:" + uid(), name, items };
   await savePlaylist(p);
@@ -820,7 +958,11 @@ async function paintTrack() {
   $("#miniCover").src = $("#fullCover").src = c;
   $("#miniTitle").textContent = $("#fullTitle").textContent = t.title;
   $("#miniArtist").textContent = $("#fullArtist").textContent = t.artist;
-  P.setCoverForMeta(full_t.coverUrl || ""); P.refreshMeta();
+  // lock screen artwork: the copy kept on the device works offline
+  let art = full_t.coverUrl || "";
+  if (full_t.cover instanceof Blob) art = isNative ? await blobToDataURL(full_t.cover) : c;
+  if (P.state.track?.id !== t.id) return;
+  P.setCoverForMeta(art); P.refreshMeta();
   paintFav(); paintQueue();
   recent = [t.id, ...recent.filter((x) => x !== t.id)].slice(0, 60); db.put("kv", recent, "recent").catch(() => {});
   if (ui.view !== "settings") render();
@@ -883,8 +1025,8 @@ $("#lyrics").onclick = (e) => { const p = e.target.closest("[data-l]"); if (p) P
 function openFull() { full.classList.add("open"); full.setAttribute("aria-hidden", "false"); }
 $("#miniOpen").onclick = $("#miniCover").onclick = openFull;
 const volEl = $("#vol");
-try { const v = +localStorage.getItem("ember.vol"); if (v >= 0 && localStorage.getItem("ember.vol") != null) { P.el.volume = v / 100; volEl.value = v; } } catch {}
-volEl.oninput = () => { P.el.volume = volEl.value / 100; try { localStorage.setItem("ember.vol", volEl.value); } catch {} };
+try { const v = +localStorage.getItem("ember.vol"); if (v >= 0 && localStorage.getItem("ember.vol") != null) { P.setVolume(v / 100); volEl.value = v; } } catch {}
+volEl.oninput = () => { P.setVolume(volEl.value / 100); try { localStorage.setItem("ember.vol", volEl.value); } catch {} };
 // iOS ignores page volume (hardware buttons only), so hide the slider there
 if (isIOS) $("#volRow").hidden = true;
 $("#fullClose").onclick = () => { full.classList.remove("open"); full.setAttribute("aria-hidden", "true"); };
@@ -928,9 +1070,11 @@ P.on((what) => {
   else if (what === "track") paintTrack();
   else if (what === "queue") paintQueue();
   else if (what === "error") toast("Не получилось воспроизвести трек");
+  else if (what === "focus") toast("Звук сейчас занят другим приложением (звонок?)");
 });
 onAccount(() => { paintBadge(); if (ui.view === "settings") renderSettings(); });
-addEventListener("online", () => ui.tab === "search" && !ui.results.length && doSearch());
+addEventListener("online", () => { if (ui.tab === "search" && !ui.view && ui.q && !ui.songs.length) doSearch(); else render(); });
+addEventListener("offline", () => render());
 
 /* ---------------- start ---------------- */
 // any cover that fails to load (offline, blocked host) falls back to the ember placeholder
@@ -948,29 +1092,55 @@ document.addEventListener("error", (e) => { const t = e.target; if (t.tagName ==
     if (r.length) toast("Плейлист закончился, включаю похожее");
     return r;
   });
-  await agent.initAgent(async (job, track) => {
-    // file found by the agent: save it and put it in place of every placeholder waiting for this song
-    await saveTrack(track, false);
-    for (const p of playlists.values()) {
-      let hit = false;
-      p.items = p.items.map((it) => { if (it.m && key(it.m.title, it.m.artist) === job.id) { hit = true; return { id: track.id }; } return it; });
-      if (hit) await savePlaylist(p, false);
+  await agent.initAgent({
+    // a file for this song is already on the device: no second download
+    findExisting: async (j) => {
+      for (const t of tracks.values()) {
+        if (!isDownloaded(t) || key(t.title, t.artist) !== j.id) continue;
+        if (t.file && !(await fileExists(t.file))) continue;
+        return t;
+      }
+      return null;
+    },
+    // the agent saved a file (or a listening link): keep it and put it in place of every placeholder for this song
+    save: async (job, track) => {
+      const old = tracks.get(track.id);
+      if (old) { track.addedAt = old.addedAt; if (old.lrc) track.lrc = old.lrc; if (old.lyr) track.lyr = old.lyr; if (old.file && old.file !== track.file) await deleteFile(old.file); }
+      coverURLs.delete(track.id);
+      await saveTrack(track, false);
+      // other entries of the same song without a file (an online-only copy) merge into this one
+      const merged = new Set([...tracks.values()].filter((t) => t.id !== track.id && !isDownloaded(t) && key(t.title, t.artist) === job.id).map((t) => t.id));
+      for (const id of merged) { tracks.delete(id); coverURLs.delete(id); await db.del("tracks", id); await markDeleted(id); }
+      for (const p of playlists.values()) {
+        let hit = false;
+        p.items = p.items.map((it) => {
+          if ((it.m && key(it.m.title, it.m.artist) === job.id) || (it.id && merged.has(it.id))) { hit = true; return { id: track.id }; }
+          return it;
+        });
+        if (hit) { p.items = p.items.filter((it, i, a) => !it.id || a.findIndex((x) => x.id === it.id) === i); await savePlaylist(p, false); }
+      }
+      push();
     }
-    push();
   });
-  let rt = 0;
-  agent.onJobs(() => {
+  let rt = 0, sig = "";
+  agent.onJobs((j) => {
     paintAgentDot();
+    // only numbers changed (download progress, timer): update them in place
+    const s2 = j ? j.id + j.status + j.stage + j.steps.length + (j.source || "") : "";
+    if (j && j.status === "running" && s2 === sig && paintLive(j)) return;
+    sig = s2;
     clearTimeout(rt);
-    rt = setTimeout(() => { if (ui.tab === "agent" && !ui.view || ui.view === "song" || ui.view === "playlist" || (ui.tab === "home" && !ui.view)) render(); }, 120);
+    rt = setTimeout(() => { if (!ui.view && (ui.tab === "agent" || ui.tab === "home" || ui.tab === "search") || ui.view === "song" || ui.view === "playlist") render(); }, 120);
   });
+  // ticking timer for the running search
+  setInterval(() => { const c = agent.current(); if (c && !document.hidden) paintLive(c); }, 250);
   if (!isNative && "serviceWorker" in navigator && location.protocol === "https:") {
     // drop workers left by older versions of the site (different scope), then register ours
     navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => { if (!location.href.startsWith(r.scope) || r.scope === new URL("../", location.href).href) r.unregister(); })).catch(() => {});
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
   if (isNative) {
-    try { const { StatusBar, Style } = await import("@capacitor/status-bar"); StatusBar.setStyle({ style: Style.Dark }); StatusBar.setBackgroundColor({ color: "#14100e" }); } catch {}
+    try { const { StatusBar, Style } = await import("@capacitor/status-bar"); StatusBar.setStyle({ style: Style.Dark }); StatusBar.setBackgroundColor({ color: THEMES[currentTheme()].bg }); } catch {}
     try { const { SplashScreen } = await import("@capacitor/splash-screen"); SplashScreen.hide(); } catch {}
   }
 })();

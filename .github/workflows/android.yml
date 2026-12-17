@@ -2,7 +2,8 @@ name: Android APK
 
 on:
   push:
-    branches: [main]
+    # main builds and publishes a release; work branches only check that the APK builds
+    branches: [main, "claude/**"]
   workflow_dispatch:
 
 permissions:
@@ -40,7 +41,9 @@ jobs:
       - name: Create Android project
         run: |
           npx cap add android
-          npx capacitor-assets generate --android --iconBackgroundColor '#14100e' --splashBackgroundColor '#14100e' || true
+          # our native code: audio focus + headphones-unplugged plugin, registered in MainActivity
+          cp android-native/*.java android/app/src/main/java/app/ember/player/
+          npx capacitor-assets generate --android --iconBackgroundColor '#000000' --splashBackgroundColor '#000000' || true
           if [ -f android-config/google-services.json ]; then
             cp android-config/google-services.json android/app/
             # include the native Google sign-in SDK for @capacitor-firebase/authentication
@@ -49,7 +52,7 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />#' $M
           V=$((100 + ${{ github.run_number }}))
-          sed -i "s/versionCode 1$/versionCode $V/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          sed -i "s/versionCode 1$/versionCode $V/; s/versionName \"1.0\"/versionName \"3.0.${{ github.run_number }}\"/" android/app/build.gradle
           # code shrinking (R8) breaks on the Google sign-in SDK; the app is small anyway
           sed -i 's/minifyEnabled true/minifyEnabled false/; s/shrinkResources true/shrinkResources false/' android/app/build.gradle
           printf '\n-dontwarn **\n-ignorewarnings\n' >> android/app/proguard-rules.pro
@@ -85,10 +88,11 @@ jobs:
           path: out/Ember.apk
 
       - name: Publish release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Ember 1.0.${{ github.run_number }}
+          tag_name: v3.0.${{ github.run_number }}
+          name: Ember 3.0.${{ github.run_number }}
           make_latest: true
           files: out/Ember.apk
           body: |
