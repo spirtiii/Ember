@@ -1,5 +1,5 @@
 // Playback engine: queue, shuffle, repeat, lock-screen controls.
-import { isNative, NativeMedia, fileUrl } from "./platform.js";
+import { isNative, NativeMedia, AudioFocus, fileUrl } from "./platform.js";
 
 const audio = new Audio();
 audio.preload = "auto";
@@ -62,8 +62,38 @@ export function playNext(t) {
   emit("queue");
 }
 
-export function play() { audio.play().catch(() => {}); }
-export function pause() { audio.pause(); }
+/* ---------- audio focus ---------- */
+// Android: another app or a call takes the sound -> pause (and resume after a short interruption);
+// a notification sound -> play quieter; headphones unplugged -> pause.
+// iPhone / Safari: mark the page as music playback (plays with the silent switch on, stops other audio).
+let userVol = 1, resumeOnGain = false, ducked = false;
+try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+if (AudioFocus) {
+  AudioFocus.addListener("focus", ({ state: f }) => {
+    if (f === "loss") { resumeOnGain = false; if (!audio.paused) pause(); }
+    else if (f === "lossTransient") { if (!audio.paused) { resumeOnGain = true; audio.pause(); } }
+    else if (f === "duck") { ducked = true; audio.volume = userVol * 0.25; }
+    else if (f === "gain") {
+      if (ducked) { ducked = false; audio.volume = userVol; }
+      if (resumeOnGain) { resumeOnGain = false; audio.play().catch(() => {}); }
+    }
+  });
+  AudioFocus.addListener("noisy", () => { resumeOnGain = false; if (!audio.paused) pause(); });
+}
+export function setVolume(v) { userVol = Math.max(0, Math.min(1, v)); audio.volume = ducked ? userVol * 0.25 : userVol; }
+
+export async function play() {
+  if (AudioFocus) {
+    try { const r = await AudioFocus.request(); if (r && r.granted === false) { emit("focus"); return; } } catch {}
+  }
+  resumeOnGain = false;
+  audio.play().catch(() => {});
+}
+export function pause() {
+  audio.pause();
+  resumeOnGain = false;
+  AudioFocus?.abandon().catch(() => {});
+}
 export function toggle() { audio.paused ? play() : pause(); }
 export function seek(sec) { if (isFinite(sec)) audio.currentTime = Math.max(0, sec); }
 

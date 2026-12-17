@@ -1,5 +1,5 @@
-// Tiny IndexedDB wrapper. Stores: tracks, playlists, kv.
-const DB_NAME = "ember", DB_VER = 1;
+// Tiny IndexedDB wrapper. Stores: tracks, playlists, kv, web (Web Agent cache).
+const DB_NAME = "ember", DB_VER = 2;
 let dbp;
 
 function open() {
@@ -11,6 +11,7 @@ function open() {
       if (!d.objectStoreNames.contains("tracks")) d.createObjectStore("tracks", { keyPath: "id" });
       if (!d.objectStoreNames.contains("playlists")) d.createObjectStore("playlists", { keyPath: "id" });
       if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
+      if (!d.objectStoreNames.contains("web")) d.createObjectStore("web", { keyPath: "k" });
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
